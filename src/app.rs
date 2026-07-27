@@ -17,7 +17,7 @@ use crate::client::{
     WorkflowDetail, WorkflowRun, CHANNEL_WINDOW_HEAD_LIMIT, CHANNEL_WINDOW_PAGE_LIMIT,
 };
 use crate::identity::IdentityStore;
-use crate::live::LiveChannelTarget;
+use crate::live::{LiveChannelTarget, LiveWorkspaceTarget};
 use crate::memory::selected_agent_memory_identity;
 use crate::refresh::{
     AgentRefreshTarget, ChannelWindowMeta, HydrateResult, HydrateTarget, ReadStateSyncTarget,
@@ -28,7 +28,7 @@ use buzz_core::kind::{
     KIND_HUDDLE_STARTED, KIND_STREAM_MESSAGE, KIND_STREAM_MESSAGE_V2, KIND_SYSTEM_MESSAGE,
 };
 use nostr::{PublicKey, ToBech32};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -524,6 +524,7 @@ pub const MIN_MESSAGE_DETAIL_HEIGHT: u16 = 5;
 pub const MAX_SIDEBAR_WIDTH: u16 = 56;
 pub const MAX_DETAIL_WIDTH: u16 = 120;
 pub const MAX_AGENT_PANEL_HEIGHT: u16 = 18;
+const RECENT_LIVE_MESSAGE_LIMIT: usize = 4_096;
 const PANEL_RESIZE_STEP: u16 = 2;
 const TYPING_INDICATOR_TTL: Duration = Duration::from_secs(8);
 
@@ -686,6 +687,13 @@ pub struct App {
     /// Display-name to pubkey mappings selected in the active composer.
     /// Message content stays human-readable; these refs become event `p` tags.
     pub composer_mentions: BTreeMap<String, String>,
+    /// Locally submitted messages retained across relay snapshots until the
+    /// snapshot confirms the event ID or the send fails.
+    optimistic_sent_messages: BTreeMap<String, Message>,
+    /// Bounded event-ID memory for suppressing inclusive live-subscription
+    /// replays, including replies that never become main-timeline rows.
+    recent_live_message_ids: BTreeSet<String>,
+    recent_live_message_order: VecDeque<String>,
     pub channel_drafts: BTreeMap<String, String>,
     pub channel_draft_mentions: BTreeMap<String, BTreeMap<String, String>>,
     pub selected_draft: usize,
@@ -705,6 +713,9 @@ pub struct App {
     /// Set when a channel is activated and the main loop should request its
     /// head timeline in the background.
     pub pending_active_refresh: bool,
+    /// Set after a workspace, identity, or authorization transition so live
+    /// scopes can be installed before the next complete backfill.
+    pub pending_full_refresh: bool,
     /// Channel whose initial head timeline is still loading in the background.
     pub loading_channel_id: Option<String>,
     /// Local read frontiers changed and need a serialized relay write.
@@ -760,6 +771,7 @@ pub struct App {
     pub nav_current: NavigationEntry,
     pub nav_restoring: bool,
     pub status: String,
+    pub local_relay_status: Option<String>,
     startup_notice: Option<String>,
     pub should_quit: bool,
 }
@@ -949,6 +961,9 @@ impl App {
             agent_log_path: String::new(),
             composer: String::new(),
             composer_mentions: BTreeMap::new(),
+            optimistic_sent_messages: BTreeMap::new(),
+            recent_live_message_ids: BTreeSet::new(),
+            recent_live_message_order: VecDeque::new(),
             channel_drafts,
             channel_draft_mentions,
             selected_draft: 0,
@@ -962,6 +977,7 @@ impl App {
             window_next_cursor: None,
             channel_snapshot_cache: BTreeMap::new(),
             pending_active_refresh: false,
+            pending_full_refresh: false,
             loading_channel_id: None,
             pending_read_state_sync: false,
             starred_channel_ids: BTreeSet::new(),
@@ -1027,6 +1043,7 @@ impl App {
             },
             nav_restoring: false,
             status: "Loading Buzz workspace...".to_string(),
+            local_relay_status: None,
             startup_notice,
             should_quit: false,
         }
@@ -1212,10 +1229,14 @@ impl App {
             self.get_channel_messages(&channel.id).await
         };
         match messages {
-            Ok(messages) => {
+            Ok(mut messages) => {
                 let was_at_end = self.selected_message >= self.messages.len().saturating_sub(1);
                 let selected_id = self.selected_channel_message_id();
                 self.remember_message_author_profiles(&messages).await;
+                if self.thread_root.is_none() && !channel.channel_type.eq_ignore_ascii_case("forum")
+                {
+                    self.thread_summaries = collapse_thread_replies(&mut messages);
+                }
                 self.messages = messages;
                 self.remember_latest_message_for(&channel.id);
                 if was_at_end {
@@ -1507,7 +1528,7 @@ impl App {
         &mut self,
         target: &RefreshTarget,
         message_channel_id: Option<&str>,
-        messages: Vec<Message>,
+        mut messages: Vec<Message>,
         channel_window: Option<ChannelWindowMeta>,
     ) {
         if target.timeline_mode != self.timeline_mode || target.thread_root != self.thread_root {
@@ -1518,7 +1539,35 @@ impl App {
             return;
         }
 
-        if let Some(meta) = channel_window {
+        let confirmed_ids = messages
+            .iter()
+            .map(|message| message.id.clone())
+            .collect::<BTreeSet<_>>();
+        self.optimistic_sent_messages
+            .retain(|event_id, _| !confirmed_ids.contains(event_id));
+        let optimistic = self
+            .optimistic_sent_messages
+            .values()
+            .filter(|message| {
+                Some(message.channel_id.as_str()) == message_channel_id
+                    && message.thread_root_id.as_deref() == target.thread_root.as_deref()
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        merge_timeline_messages(&mut messages, optimistic);
+
+        let fallback_summaries = if target.thread_root.is_none()
+            && target.active_channel_type.as_deref() != Some("forum")
+        {
+            collapse_thread_replies(&mut messages)
+        } else {
+            BTreeMap::new()
+        };
+
+        if let Some(mut meta) = channel_window {
+            for (root_id, summary) in fallback_summaries {
+                meta.summaries.entry(root_id).or_insert(summary);
+            }
             self.window_active = meta.active;
             self.window_has_more = meta.has_more;
             self.window_next_cursor = meta.next_cursor;
@@ -1610,15 +1659,38 @@ impl App {
             .workspace_config
             .workspaces
             .get(self.workspace_config.active_index())?;
+        let latest = self
+            .channel_latest_seen
+            .get(&channel.id)
+            .copied()
+            .into_iter()
+            .chain(
+                self.thread_summaries
+                    .values()
+                    .filter_map(|summary| summary.last_reply_at),
+            )
+            .max();
         Some(LiveChannelTarget {
             relay_url: workspace.relay.clone(),
             presence_pubkeys: self.live_presence_pubkeys(),
-            since: self
-                .channel_latest_seen
-                .get(&channel.id)
-                .copied()
-                .map(|seen| seen.saturating_sub(1)),
+            since: latest.map(|seen| seen.saturating_sub(1)),
             channel_id: channel.id,
+        })
+    }
+
+    pub fn live_workspace_target(&self) -> Option<LiveWorkspaceTarget> {
+        let workspace = self
+            .workspace_config
+            .workspaces
+            .get(self.workspace_config.active_index())?;
+        let since = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|duration| duration.as_secs().saturating_sub(30));
+        Some(LiveWorkspaceTarget {
+            relay_url: workspace.relay.clone(),
+            presence_pubkeys: self.live_presence_pubkeys(),
+            since,
         })
     }
 
@@ -1652,10 +1724,11 @@ impl App {
         }
         let is_own_message = self.is_own_pubkey(&message.pubkey);
         let message_created_at = message.created_at;
-        self.signal_followed_thread_reply(&message);
         let Some(channel) = self.active_channel() else {
             return false;
         };
+        let collapse_replies =
+            self.thread_root.is_none() && !channel.channel_type.eq_ignore_ascii_case("forum");
         let channel_id = channel.id;
         if message.channel_id != channel_id || self.timeline_mode != TimelineMode::Channel {
             return false;
@@ -1671,17 +1744,32 @@ impl App {
         {
             return false;
         }
-        // With a window-backed timeline, replies stay out of the channel view;
-        // they bump the root's thread-summary badge live instead.
-        if self.window_active
-            && self.thread_root.is_none()
-            && u32::try_from(message.kind).is_ok_and(is_reply_countable_kind)
-        {
+        // Replies never become rows in a stream's main channel view, even
+        // while the NIP-CW window metadata is still loading or unavailable.
+        // They only update the root's thread-summary badge.
+        if collapse_replies {
             if let Some(root_id) = message
                 .thread_root_id
                 .as_deref()
                 .filter(|root| !root.is_empty())
+                .map(str::to_string)
             {
+                if !self.remember_live_message_id(&message.id) {
+                    return false;
+                }
+                let already_summarized = self
+                    .thread_summaries
+                    .get(&root_id)
+                    .and_then(|summary| summary.last_reply_at)
+                    .is_some_and(|last_reply_at| message.created_at <= last_reply_at);
+                self.channel_latest_seen
+                    .entry(channel_id.clone())
+                    .and_modify(|latest| *latest = (*latest).max(message.created_at))
+                    .or_insert(message.created_at);
+                if already_summarized {
+                    return false;
+                }
+                self.signal_followed_thread_reply(&message);
                 let read_frontier = self
                     .workspace_config
                     .read_frontiers
@@ -1693,7 +1781,7 @@ impl App {
                             .unwrap_or_default()
                             .max(
                                 frontiers
-                                    .get(&thread_context_key(root_id))
+                                    .get(&thread_context_key(&root_id))
                                     .copied()
                                     .unwrap_or_default(),
                             )
@@ -1716,17 +1804,26 @@ impl App {
                         .or_default();
                     *count = count.saturating_add(1);
                 }
-                let summary = self
-                    .thread_summaries
-                    .entry(root_id.to_string())
-                    .or_default();
+                let summary = self.thread_summaries.entry(root_id.clone()).or_default();
                 summary.reply_count = summary.reply_count.saturating_add(1);
                 summary.descendant_count = summary.descendant_count.saturating_add(1);
-                summary.last_reply_at = Some(message.created_at);
+                summary.last_reply_at = Some(
+                    summary
+                        .last_reply_at
+                        .unwrap_or_default()
+                        .max(message.created_at),
+                );
+                if let Some(snapshot) = self.channel_snapshot_cache.get_mut(&channel_id) {
+                    snapshot.summaries.insert(root_id, summary.clone());
+                }
                 return true;
             }
         }
 
+        if !self.remember_live_message_id(&message.id) {
+            return false;
+        }
+        let followed_reply = message.clone();
         let was_at_end = self.selected_message >= self.messages.len().saturating_sub(1);
         let selected_id = self.selected_channel_message_id();
         let changed = merge_timeline_messages(
@@ -1746,6 +1843,7 @@ impl App {
         if !changed {
             return false;
         }
+        self.signal_followed_thread_reply(&followed_reply);
 
         self.remember_latest_message_for(&channel_id);
         let read_frontier = self
@@ -1784,7 +1882,28 @@ impl App {
         true
     }
 
+    fn remember_live_message_id(&mut self, event_id: &str) -> bool {
+        if event_id.is_empty() {
+            return true;
+        }
+        if !self.recent_live_message_ids.insert(event_id.to_string()) {
+            return false;
+        }
+        self.recent_live_message_order
+            .push_back(event_id.to_string());
+        while self.recent_live_message_order.len() > RECENT_LIVE_MESSAGE_LIMIT {
+            if let Some(expired) = self.recent_live_message_order.pop_front() {
+                self.recent_live_message_ids.remove(&expired);
+            }
+        }
+        true
+    }
+
     pub fn remove_timeline_message(&mut self, event_id: &str) -> bool {
+        self.optimistic_sent_messages.remove(event_id);
+        for snapshot in self.channel_snapshot_cache.values_mut() {
+            snapshot.messages.retain(|message| message.id != event_id);
+        }
         let Some(position) = self
             .messages
             .iter()
@@ -4841,7 +4960,8 @@ impl App {
         self.window_active = false;
         self.window_has_more = false;
         self.window_next_cursor = None;
-        let messages = self.get_channel_messages(channel_id).await?;
+        let mut messages = self.get_channel_messages(channel_id).await?;
+        self.thread_summaries = collapse_thread_replies(&mut messages);
         self.remember_channel_snapshot(channel_id, &messages);
         Ok(messages)
     }
@@ -4864,6 +4984,10 @@ impl App {
     /// Consume the pending background-refresh request set by a cached paint.
     pub fn take_pending_active_refresh(&mut self) -> bool {
         std::mem::take(&mut self.pending_active_refresh)
+    }
+
+    pub fn take_pending_full_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.pending_full_refresh)
     }
 
     /// Fetch one older channel window using the relay-provided cursor and
@@ -6272,10 +6396,28 @@ fn is_timeline_message_kind(kind: u64) -> bool {
         || kind == u64::from(buzz_core::kind::KIND_FORUM_COMMENT)
 }
 
-/// Kinds whose replies count toward thread-summary badges. Edits reference
-/// their target via `e` tags too, but are not new replies.
-fn is_reply_countable_kind(kind: u32) -> bool {
-    kind == KIND_STREAM_MESSAGE || kind == KIND_STREAM_MESSAGE_V2
+fn collapse_thread_replies(messages: &mut Vec<Message>) -> BTreeMap<String, ThreadSummary> {
+    let mut summaries = BTreeMap::<String, ThreadSummary>::new();
+    messages.retain(|message| {
+        let Some(root_id) = message
+            .thread_root_id
+            .as_deref()
+            .filter(|root_id| !root_id.is_empty())
+        else {
+            return true;
+        };
+        let summary = summaries.entry(root_id.to_string()).or_default();
+        summary.reply_count = summary.reply_count.saturating_add(1);
+        summary.descendant_count = summary.descendant_count.saturating_add(1);
+        summary.last_reply_at = Some(
+            summary
+                .last_reply_at
+                .unwrap_or_default()
+                .max(message.created_at),
+        );
+        false
+    });
+    summaries
 }
 
 pub fn merge_timeline_messages(
@@ -7768,6 +7910,208 @@ mod tests {
     }
 
     #[test]
+    fn stale_refresh_preserves_optimistic_message_until_relay_confirmation() {
+        let mut app = test_app();
+        app.focus = Focus::Timeline;
+        app.channels = vec![test_channel("channel-1", "general")];
+        let optimistic = Message {
+            id: "optimistic-event".to_string(),
+            content: "new message".to_string(),
+            channel_id: "channel-1".to_string(),
+            created_at: 20,
+            ..Message::default()
+        };
+        app.messages = vec![optimistic.clone()];
+        app.optimistic_sent_messages
+            .insert(optimistic.id.clone(), optimistic.clone());
+        let target = app.refresh_target();
+        let older = Message {
+            id: "older-event".to_string(),
+            content: "older message".to_string(),
+            channel_id: "channel-1".to_string(),
+            created_at: 10,
+            ..Message::default()
+        };
+
+        app.apply_refresh_result(
+            &target,
+            RefreshResult {
+                message_channel_id: Some("channel-1".to_string()),
+                messages: Some(Ok(vec![older.clone()])),
+                ..RefreshResult::default()
+            },
+        );
+
+        assert_eq!(
+            app.messages
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["older-event", "optimistic-event"]
+        );
+        assert!(app
+            .optimistic_sent_messages
+            .contains_key("optimistic-event"));
+        assert!(app.channel_snapshot_cache["channel-1"]
+            .messages
+            .iter()
+            .any(|message| message.id == "optimistic-event"));
+
+        app.apply_refresh_result(
+            &target,
+            RefreshResult {
+                message_channel_id: Some("channel-1".to_string()),
+                messages: Some(Ok(vec![older, optimistic])),
+                ..RefreshResult::default()
+            },
+        );
+
+        assert!(!app
+            .optimistic_sent_messages
+            .contains_key("optimistic-event"));
+        assert_eq!(
+            app.messages
+                .iter()
+                .filter(|message| message.id == "optimistic-event")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn failed_optimistic_send_is_removed_from_timeline_and_snapshot() {
+        let mut app = test_app();
+        let optimistic = Message {
+            id: "failed-event".to_string(),
+            channel_id: "channel-1".to_string(),
+            ..Message::default()
+        };
+        app.messages = vec![optimistic.clone()];
+        app.optimistic_sent_messages
+            .insert(optimistic.id.clone(), optimistic.clone());
+        app.channel_snapshot_cache.insert(
+            "channel-1".to_string(),
+            ChannelSnapshot {
+                messages: vec![optimistic],
+                ..ChannelSnapshot::default()
+            },
+        );
+
+        assert!(app.remove_timeline_message("failed-event"));
+
+        assert!(app.messages.is_empty());
+        assert!(app.optimistic_sent_messages.is_empty());
+        assert!(app.channel_snapshot_cache["channel-1"].messages.is_empty());
+    }
+
+    #[test]
+    fn fallback_refresh_collapses_thread_replies_into_root_badge() {
+        let mut app = test_app();
+        app.channels = vec![test_channel("channel-1", "general")];
+        let target = app.refresh_target();
+
+        app.apply_refresh_result(
+            &target,
+            RefreshResult {
+                message_channel_id: Some("channel-1".to_string()),
+                messages: Some(Ok(vec![
+                    Message {
+                        id: "root".to_string(),
+                        channel_id: "channel-1".to_string(),
+                        created_at: 10,
+                        ..Message::default()
+                    },
+                    Message {
+                        id: "reply-1".to_string(),
+                        channel_id: "channel-1".to_string(),
+                        thread_root_id: Some("root".to_string()),
+                        created_at: 20,
+                        ..Message::default()
+                    },
+                    Message {
+                        id: "reply-2".to_string(),
+                        channel_id: "channel-1".to_string(),
+                        thread_root_id: Some("root".to_string()),
+                        created_at: 30,
+                        ..Message::default()
+                    },
+                ])),
+                channel_window: Some(ChannelWindowMeta {
+                    active: false,
+                    summaries: BTreeMap::new(),
+                    has_more: false,
+                    next_cursor: None,
+                }),
+                ..RefreshResult::default()
+            },
+        );
+
+        assert_eq!(
+            app.messages
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["root"]
+        );
+        assert_eq!(
+            app.thread_summaries.get("root"),
+            Some(&ThreadSummary {
+                reply_count: 2,
+                descendant_count: 2,
+                last_reply_at: Some(30),
+            })
+        );
+        assert!(!app.window_active);
+        assert_eq!(
+            app.channel_snapshot_cache["channel-1"]
+                .messages
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["root"]
+        );
+    }
+
+    #[test]
+    fn fallback_refresh_keeps_forum_comments_in_the_main_view() {
+        let mut app = test_app();
+        let mut forum = test_channel("forum-1", "forum");
+        forum.channel_type = "forum".to_string();
+        app.channels = vec![forum];
+        let target = app.refresh_target();
+
+        app.apply_refresh_result(
+            &target,
+            RefreshResult {
+                message_channel_id: Some("forum-1".to_string()),
+                messages: Some(Ok(vec![
+                    Message {
+                        id: "post".to_string(),
+                        channel_id: "forum-1".to_string(),
+                        ..Message::default()
+                    },
+                    Message {
+                        id: "comment".to_string(),
+                        channel_id: "forum-1".to_string(),
+                        thread_root_id: Some("post".to_string()),
+                        ..Message::default()
+                    },
+                ])),
+                channel_window: Some(ChannelWindowMeta {
+                    active: false,
+                    summaries: BTreeMap::new(),
+                    has_more: false,
+                    next_cursor: None,
+                }),
+                ..RefreshResult::default()
+            },
+        );
+
+        assert_eq!(app.messages.len(), 2);
+        assert!(app.thread_summaries.is_empty());
+    }
+
+    #[test]
     fn primary_refresh_applies_channel_members() {
         let mut app = test_app();
         app.channels = vec![test_channel("channel-1", "general")];
@@ -8338,6 +8682,15 @@ mod tests {
                 since: Some(41),
             })
         );
+
+        app.thread_summaries.insert(
+            "root".to_string(),
+            ThreadSummary {
+                last_reply_at: Some(50),
+                ..ThreadSummary::default()
+            },
+        );
+        assert_eq!(app.active_live_channel_target().unwrap().since, Some(49));
     }
 
     #[test]
@@ -8463,7 +8816,6 @@ mod tests {
         let channel_id = "9ba26a41-91b9-4c57-83a9-08afd46330d2".to_string();
         app.channels = vec![test_channel(&channel_id, "general")];
         app.active_channel_id = Some(channel_id.clone());
-        app.window_active = true;
         app.messages = vec![Message {
             id: "root".to_string(),
             channel_id: channel_id.clone(),
@@ -8478,8 +8830,15 @@ mod tests {
                 last_reply_at: Some(11),
             },
         );
+        app.channel_snapshot_cache.insert(
+            channel_id.clone(),
+            ChannelSnapshot {
+                summaries: app.thread_summaries.clone(),
+                ..ChannelSnapshot::default()
+            },
+        );
 
-        assert!(app.apply_live_message(TuiMessageView {
+        let reply = TuiMessageView {
             id: "reply".to_string(),
             pubkey: "author".to_string(),
             kind: u64::from(KIND_STREAM_MESSAGE),
@@ -8489,7 +8848,12 @@ mod tests {
             thread_root_id: Some("root".to_string()),
             edited_at: None,
             edit_event_id: None,
-        }));
+        };
+        assert!(app.apply_live_message(reply.clone()));
+        assert!(
+            !app.apply_live_message(reply),
+            "inclusive live replay must not increment the reply badge twice"
+        );
 
         assert_eq!(app.messages.len(), 1, "reply stays out of channel rows");
         assert_eq!(app.channel_unread_count(&channel_id), Some(1));
@@ -8501,7 +8865,51 @@ mod tests {
                 last_reply_at: Some(20),
             })
         );
+        assert_eq!(
+            app.channel_snapshot_cache[&channel_id]
+                .summaries
+                .get("root"),
+            app.thread_summaries.get("root"),
+            "cached channel paint must retain the live reply count"
+        );
         assert!(app.thread_has_unread(&channel_id, "root"));
+    }
+
+    #[tokio::test]
+    async fn summarized_live_reply_replay_does_not_overcount() {
+        let mut app = test_app();
+        let channel_id = "9ba26a41-91b9-4c57-83a9-08afd46330d2".to_string();
+        app.channels = vec![test_channel(&channel_id, "general")];
+        app.active_channel_id = Some(channel_id.clone());
+        app.messages = vec![Message {
+            id: "root".to_string(),
+            channel_id: channel_id.clone(),
+            created_at: 10,
+            ..Message::default()
+        }];
+        app.thread_summaries.insert(
+            "root".to_string(),
+            ThreadSummary {
+                reply_count: 2,
+                descendant_count: 2,
+                last_reply_at: Some(30),
+            },
+        );
+
+        assert!(!app.apply_live_message(TuiMessageView {
+            id: "already-summarized-reply".to_string(),
+            pubkey: "author".to_string(),
+            kind: u64::from(KIND_STREAM_MESSAGE),
+            content: "replayed reply".to_string(),
+            created_at: 30,
+            channel_id: channel_id.clone(),
+            thread_root_id: Some("root".to_string()),
+            ..TuiMessageView::default()
+        }));
+
+        assert_eq!(app.thread_summaries["root"].reply_count, 2);
+        assert_eq!(app.channel_unread_count(&channel_id), None);
+        assert_eq!(app.channel_latest_seen[&channel_id], 30);
     }
 
     #[tokio::test]

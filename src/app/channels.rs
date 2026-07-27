@@ -453,7 +453,9 @@ impl App {
             .unwrap_or_default();
         if latest > 0 {
             self.channel_latest_seen
-                .insert(channel_id.to_string(), latest);
+                .entry(channel_id.to_string())
+                .and_modify(|current| *current = (*current).max(latest))
+                .or_insert(latest);
         }
     }
 

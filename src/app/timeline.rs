@@ -1,4 +1,7 @@
-use super::{clamp_index, short_id, App, ChannelScope, Focus, ThreadContext, TimelineMode};
+use super::{
+    clamp_index, collapse_thread_replies, short_id, App, ChannelScope, Focus, ThreadContext,
+    TimelineMode,
+};
 use crate::client::app_data::thread_context_key;
 use crate::client::{Channel, Message, TuiMessageView};
 
@@ -135,7 +138,19 @@ impl App {
                 .await
         };
         match result {
-            Ok(page) => {
+            Ok(mut page) => {
+                if self.thread_root.is_none() && !channel.channel_type.eq_ignore_ascii_case("forum")
+                {
+                    for (root_id, incoming) in collapse_thread_replies(&mut page) {
+                        let summary = self.thread_summaries.entry(root_id).or_default();
+                        summary.reply_count =
+                            summary.reply_count.saturating_add(incoming.reply_count);
+                        summary.descendant_count = summary
+                            .descendant_count
+                            .saturating_add(incoming.descendant_count);
+                        summary.last_reply_at = summary.last_reply_at.max(incoming.last_reply_at);
+                    }
+                }
                 self.remember_message_author_profiles(&page).await;
                 let (messages, added) = merge_history_page(self.messages.clone(), page);
                 self.messages = messages;

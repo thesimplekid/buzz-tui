@@ -144,7 +144,7 @@ impl App {
         }
         self.identity_input.clear();
         self.focus = Focus::Sidebar;
-        self.refresh().await;
+        self.pending_full_refresh = true;
     }
 
     async fn apply_replacement_identity(&mut self, secret: String) {
@@ -177,6 +177,6 @@ impl App {
                 self.identity_store.path().display()
             ),
         };
-        self.refresh().await;
+        self.pending_full_refresh = true;
     }
 }

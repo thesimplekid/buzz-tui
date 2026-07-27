@@ -43,6 +43,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::local_relay::LocalRelayRuntime;
+
 pub mod app_data;
 mod models;
 
@@ -94,6 +96,7 @@ static CHANNEL_WINDOW_SUPPORT_CACHE: OnceLock<Mutex<BTreeMap<String, bool>>> = O
 pub struct TuiRelayClient {
     shared: BuzzClient,
     keys: Keys,
+    local: Option<std::sync::Arc<LocalRelayRuntime>>,
 }
 
 impl std::fmt::Debug for TuiRelayClient {
@@ -173,7 +176,16 @@ impl TuiRelayClient {
         config.retry_policy.max_attempts = 1;
         let shared = BuzzClient::new(config, identity)?;
         let keys = shared.keys().clone();
-        Ok(Self { shared, keys })
+        let local =
+            crate::local_relay::active_for(shared.relay_http_url(), &shared.public_key().to_hex());
+        if let Some(local) = &local {
+            local.set_upstream_client(shared.clone());
+        }
+        Ok(Self {
+            shared,
+            keys,
+            local,
+        })
     }
 
     pub fn public_key_hex(&self) -> String {
@@ -1030,7 +1042,14 @@ impl TuiRelayClient {
         let builder = buzz_sdk::build_presence_update(status.as_str())
             .map_err(|error| RelayClientError::Builder(error.to_string()))?;
         let event = self.sign_event(builder)?;
-        self.shared.publish_ephemeral(event).await?;
+        if let Some(local) = &self.local {
+            local
+                .submit_event(&event)
+                .await
+                .map_err(RelayClientError::Builder)?;
+        } else {
+            self.shared.publish_ephemeral(event).await?;
+        }
         Ok(())
     }
 
@@ -3001,11 +3020,21 @@ impl TuiRelayClient {
     }
 
     pub async fn query_values(&self, filters: &[Value]) -> Result<Value, RelayClientError> {
-        self.shared
-            .query_values(filters)
-            .await
-            .map(Value::Array)
-            .map_err(Into::into)
+        let Some(local) = &self.local else {
+            return self
+                .shared
+                .query_values(filters)
+                .await
+                .map(Value::Array)
+                .map_err(Into::into);
+        };
+        let value = local.query_values(filters).await.map_err(|error| {
+            RelayClientError::Io(std::io::Error::other(format!(
+                "local relay query failed: {error}"
+            )))
+        })?;
+        local.register_sync_demand(filters.to_vec());
+        Ok(value)
     }
 
     pub fn channel_unread_filter(channel_id: &str, read_frontier: u64) -> Value {
@@ -3321,8 +3350,43 @@ impl TuiRelayClient {
     pub async fn submit_event(&self, event: &Event) -> Result<Value, RelayClientError> {
         let body = serde_json::to_vec(event)?;
         self.validate_event_size(body.len()).await?;
-        let response = self.shared.submit_event(event.clone()).await?;
-        Ok(serde_json::to_value(response)?)
+        if let Some(local) = &self.local {
+            return local
+                .submit_event(event)
+                .await
+                .map_err(RelayClientError::Builder);
+        }
+
+        let response = match self.shared.submit_event(event.clone()).await {
+            Ok(response) => serde_json::to_value(response)?,
+            Err(error @ ClientError::DeliveryUnknown { .. })
+                if delivery_reconciliation_safe(event) =>
+            {
+                let found = self
+                    .shared
+                    .query_values(&[json!({
+                        "ids": [event.id.to_hex()],
+                        "limit": 1,
+                    })])
+                    .await
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .any(|value| {
+                        value.get("id").and_then(Value::as_str) == Some(event.id.to_hex().as_str())
+                    });
+                if !found {
+                    return Err(error.into());
+                }
+                json!({
+                    "accepted": true,
+                    "message": "delivery reconciled by event id",
+                    "event_id": event.id.to_hex(),
+                })
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(response)
     }
 
     async fn validate_event_size(&self, actual: usize) -> Result<(), RelayClientError> {
@@ -3384,12 +3448,23 @@ impl TuiRelayClient {
         filters: Vec<Filter>,
     ) -> Result<TuiRelaySubscription, RelayClientError> {
         let subscription = self.shared.subscribe(subscription_id, &filters).await?;
-        Ok(TuiRelaySubscription { subscription })
+        Ok(TuiRelaySubscription {
+            subscription,
+            local: self.local.clone(),
+        })
     }
+}
+
+fn delivery_reconciliation_safe(event: &Event) -> bool {
+    !matches!(
+        u32::from(event.kind.as_u16()),
+        KIND_REPORT | RELAY_ADMIN_ADD_MEMBER | RELAY_ADMIN_CHANGE_ROLE | RELAY_ADMIN_REMOVE_MEMBER
+    )
 }
 
 pub struct TuiRelaySubscription {
     subscription: RelaySubscription,
+    local: Option<std::sync::Arc<LocalRelayRuntime>>,
 }
 
 impl TuiRelaySubscription {
@@ -3397,10 +3472,19 @@ impl TuiRelaySubscription {
         &mut self,
         timeout: Duration,
     ) -> Result<RelayMessage, RelayClientError> {
-        self.subscription
+        let message = self
+            .subscription
             .next_event(timeout)
             .await
-            .map_err(Into::into)
+            .map_err(RelayClientError::from)?;
+        if let RelayMessage::Event { event, .. } = &message {
+            if let Some(local) = &self.local {
+                if let Err(error) = local.save_upstream_event(event).await {
+                    local.warn(error);
+                }
+            }
+        }
+        Ok(message)
     }
 
     pub async fn close(self, _subscription_id: &str) -> Result<(), RelayClientError> {
@@ -5503,6 +5587,24 @@ mod tests {
             relay_http_to_ws_url("http://localhost:3000"),
             "ws://127.0.0.1:3000"
         );
+    }
+
+    #[test]
+    fn delivery_reconciliation_never_retries_moderation_side_effects() {
+        let keys = Keys::generate();
+        let ordinary = EventBuilder::new(Kind::TextNote, "hello")
+            .sign_with_keys(&keys)
+            .unwrap();
+        let moderation = EventBuilder::new(Kind::Custom(KIND_REPORT as u16), "")
+            .sign_with_keys(&keys)
+            .unwrap();
+        let admin = EventBuilder::new(Kind::Custom(RELAY_ADMIN_REMOVE_MEMBER as u16), "")
+            .sign_with_keys(&keys)
+            .unwrap();
+
+        assert!(delivery_reconciliation_safe(&ordinary));
+        assert!(!delivery_reconciliation_safe(&moderation));
+        assert!(!delivery_reconciliation_safe(&admin));
     }
 
     #[test]

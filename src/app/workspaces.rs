@@ -117,7 +117,7 @@ impl App {
         self.reset_workspace_view_state();
         self.startup_notice = startup_notice;
         self.focus = Focus::Sidebar;
-        self.refresh().await;
+        self.pending_full_refresh = true;
     }
 
     pub(super) fn reset_workspace_view_state(&mut self) {
@@ -172,6 +172,9 @@ impl App {
         self.agent_log_path.clear();
         self.composer.clear();
         self.composer_mentions.clear();
+        self.optimistic_sent_messages.clear();
+        self.recent_live_message_ids.clear();
+        self.recent_live_message_order.clear();
         self.composer_cursor = 0;
         self.channel_latest_seen.clear();
         self.channel_unread_counts.clear();
@@ -182,6 +185,7 @@ impl App {
         self.window_next_cursor = None;
         self.channel_snapshot_cache.clear();
         self.pending_active_refresh = false;
+        self.pending_full_refresh = false;
         self.loading_channel_id = None;
         self.pending_read_state_sync = false;
         self.starred_channel_ids.clear();

@@ -8,6 +8,7 @@ mod client;
 mod clipboard;
 mod identity;
 mod live;
+mod local_relay;
 mod memory;
 mod onboarding;
 mod refresh;
@@ -17,6 +18,7 @@ mod workspace;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use app::{App, AppConfig, ComposerSubmit, ConfirmAction, Focus, PendingMessageSend};
@@ -108,8 +110,8 @@ struct Args {
     #[arg(long = "agent-auth-tag")]
     agent_auth_tags: Vec<String>,
 
-    /// Seconds between active-channel/feed refreshes. 0 disables polling.
-    #[arg(long, env = "BUZZ_TUI_REFRESH_INTERVAL", default_value_t = 5)]
+    /// Seconds between non-blocking safety refreshes. 0 disables polling.
+    #[arg(long, env = "BUZZ_TUI_REFRESH_INTERVAL", default_value_t = 60)]
     refresh_interval: u64,
 
     /// Path to the local TUI workspace list.
@@ -123,6 +125,14 @@ struct Args {
     /// Path to the fallback file used when the OS keyring is unavailable.
     #[arg(long, env = "BUZZ_TUI_IDENTITY_FILE")]
     identity_file: Option<String>,
+
+    /// Disable persistent local-first Nostr reads and use the upstream relay directly.
+    #[arg(long)]
+    no_local_relay: bool,
+
+    /// Root directory for identity- and relay-isolated local relay databases.
+    #[arg(long, env = "BUZZ_TUI_LOCAL_RELAY_DIR")]
+    local_relay_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -144,7 +154,14 @@ struct Session {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    install_default_crypto_provider();
     let args = Args::parse();
+    let mut local_relay_config = local_relay::LocalRelayConfig::platform_default();
+    local_relay_config.enabled = !args.no_local_relay;
+    if let Some(path) = args.local_relay_dir.clone() {
+        local_relay_config.root = path;
+    }
+    local_relay::configure(local_relay_config);
     let identity_from_env = args.private_key.is_some();
     let identity_store =
         identity::IdentityStore::new(identity::identity_file_path(args.identity_file.as_deref()));
@@ -251,7 +268,15 @@ async fn main() -> anyhow::Result<()> {
     )
     .await;
     app.shutdown_all_agents().await;
+    let local_metrics = app.cli.public_key_hex().and_then(|pubkey| {
+        local_relay::active_for(app.cli.relay_url(), &pubkey)
+            .map(|runtime| runtime.metrics_log_line())
+    });
     restore_terminal()?;
+    if let Some(metrics) = local_metrics {
+        eprintln!("buzz-tui local relay metrics: {metrics}");
+    }
+    local_relay::deactivate();
 
     if let Err(err) = result {
         eprintln!("{err}");
@@ -260,12 +285,49 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn install_default_crypto_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // `reqwest` enables AWS-LC while the embedded relay's WebSocket stack
+        // enables Ring. Rustls cannot choose when both are compiled in, so the
+        // application must make the process-wide choice before either client
+        // constructs a TLS configuration.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    }
+}
+
 async fn build_session(
     config: &SessionConfig,
     workspace: &TuiWorkspace,
     agent_store: &ManagedAgentStore,
 ) -> Session {
     let relay = &workspace.relay;
+    let local_relay_warning = if local_relay::enabled() {
+        match config.private_key.as_deref().and_then(|secret| {
+            Keys::parse(secret)
+                .ok()
+                .map(|keys| keys.public_key().to_hex())
+        }) {
+            Some(pubkey) => match local_relay::activate(relay, &pubkey).await {
+                Ok(runtime) => {
+                    eprintln!(
+                        "buzz-tui local relay cache initialized at {}",
+                        runtime.path().display()
+                    );
+                    None
+                }
+                Err(error) => {
+                    eprintln!("buzz-tui local relay fallback activated: {error}");
+                    Some(format!(
+                        "local relay unavailable; using direct mode: {error}"
+                    ))
+                }
+            },
+            None => None,
+        }
+    } else {
+        local_relay::deactivate();
+        None
+    };
     let cli = BuzzCli::new(
         relay.to_string(),
         config.private_key.clone(),
@@ -306,7 +368,11 @@ async fn build_session(
         runtime_auth_tags,
         mcp_command: config.mcp_command.clone(),
     });
-    let startup_notice = start_on_launch_notice(&mut supervisor);
+    let startup_notice = match (local_relay_warning, start_on_launch_notice(&mut supervisor)) {
+        (Some(local), Some(agent)) => Some(format!("{local}; {agent}")),
+        (Some(local), None) => Some(local),
+        (None, agent) => agent,
+    };
     Session {
         cli,
         supervisor,
@@ -497,7 +563,6 @@ async fn run_app(
     let mut agent_refresh = AgentRefreshRuntime::new(agent_refresh_tx);
     let mut read_state = ReadStateSyncRuntime::new(read_state_tx);
     let mut pairing = PairingSourceRuntime::new();
-    refresh.request_primary(RefreshKind::Full, app.refresh_target());
     let refresh_interval =
         (refresh_interval_secs > 0).then(|| Duration::from_secs(refresh_interval_secs));
     let mut last_refresh = Instant::now();
@@ -508,6 +573,10 @@ async fn run_app(
     let mut palette_seen_query = String::new();
     let mut palette_requested_query = String::new();
     let mut palette_changed_at = Instant::now();
+    let mut local_namespace = None;
+    let mut local_rx = None;
+    let mut local_runtime = None;
+    let mut initial_refresh_requested = false;
 
     while !app.should_quit {
         if shutdown_rx.try_recv().is_ok() {
@@ -515,8 +584,94 @@ async fn run_app(
             continue;
         }
 
+        if local_relay::enabled() {
+            let expected = app
+                .cli
+                .public_key_hex()
+                .map(|pubkey| local_relay::namespace_key(app.cli.relay_url(), &pubkey));
+            if expected != local_namespace {
+                local_rx = None;
+                local_runtime = None;
+                local_namespace = expected.clone();
+                if let (Some(namespace), Some(pubkey)) = (expected, app.cli.public_key_hex()) {
+                    match local_relay::activate(app.cli.relay_url(), &pubkey).await {
+                        Ok(runtime) => {
+                            app.local_relay_status = Some(runtime.status().as_str().to_string());
+                            local_rx = Some(runtime.subscribe());
+                            local_runtime = Some(runtime);
+                            local_namespace = Some(namespace);
+                        }
+                        Err(error) => {
+                            eprintln!("buzz-tui local relay fallback activated: {error}");
+                            app.local_relay_status = None;
+                            app.status =
+                                format!("local relay unavailable; using direct mode: {error}");
+                        }
+                    }
+                }
+            }
+        } else {
+            app.local_relay_status = None;
+        }
         live.update_credentials(app.cli.private_key(), app.cli.auth_tag());
+        live.sync_workspace(app.live_workspace_target());
         live.sync_active_channel(app.active_live_channel_target());
+        if app.take_pending_full_refresh() {
+            // Workspace/identity transitions wait until this loop iteration,
+            // after the replacement cache and live scopes are installed.
+            refresh.request_primary(RefreshKind::Full, app.refresh_target());
+        }
+        if !initial_refresh_requested {
+            // Start the overlapping live scope before the HTTP backfill. The
+            // inclusive cursor and local event-ID dedup close the handoff race.
+            refresh.request_primary(RefreshKind::Full, app.refresh_target());
+            initial_refresh_requested = true;
+        }
+        if let Some(rx) = local_rx.as_mut() {
+            let mut receiver_closed = false;
+            for _ in 0..MAX_EVENTS_PER_FRAME {
+                let event = match rx.try_recv() {
+                    Ok(event) => event,
+                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                        refresh.request_primary(RefreshKind::Full, app.refresh_target());
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+                    Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
+                        receiver_closed = true;
+                        break;
+                    }
+                };
+                match event {
+                    local_relay::LocalRelayEvent::Stored { count, scope } => {
+                        if count > 0 && scope != local_relay::LocalRefreshScope::Passive {
+                            app.status = format!(
+                                "local cache updated with {count} event{}",
+                                if count == 1 { "" } else { "s" }
+                            );
+                        }
+                        let kind = match scope {
+                            local_relay::LocalRefreshScope::Active => Some(RefreshKind::Active),
+                            local_relay::LocalRefreshScope::Full => Some(RefreshKind::Full),
+                            local_relay::LocalRefreshScope::Passive => None,
+                        };
+                        if let Some(kind) = kind {
+                            refresh.request_primary(kind, app.refresh_target());
+                        }
+                    }
+                    local_relay::LocalRelayEvent::Status(status) => {
+                        app.local_relay_status = Some(status.as_str().to_string());
+                    }
+                    local_relay::LocalRelayEvent::Warning(warning) => {
+                        app.status = format!("local cache: {warning}");
+                    }
+                }
+            }
+            if receiver_closed {
+                local_rx = None;
+                local_runtime = None;
+            }
+        }
         let mut workspace_changed = false;
         for event in drain_channel(&mut live_rx) {
             if event == LiveEvent::WorkspaceChanged {
@@ -530,7 +685,11 @@ async fn run_app(
         }
         app.prune_typing_indicators();
         for event in drain_channel(&mut refresh_rx) {
+            let projection_started = Instant::now();
             let outcome = apply_refresh_event(app, &refresh, event);
+            if let Some(runtime) = &local_runtime {
+                runtime.record_projection(projection_started.elapsed());
+            }
             if let Some(event_id) = outcome.hydrated_event_id {
                 if pending_reaction_hydrate_id.as_deref() == Some(event_id.as_str()) {
                     pending_reaction_hydrate_id = None;
@@ -545,6 +704,9 @@ async fn run_app(
                     &mut pending_reaction_hydrate_id,
                 );
             }
+        }
+        if let Some(runtime) = &local_runtime {
+            runtime.schedule_background_sync(app.joined_channel_ids.iter().cloned());
         }
         for event in drain_channel(&mut agent_refresh_rx) {
             let AgentRefreshEvent {
@@ -674,9 +836,13 @@ async fn run_app(
             agent_refresh.request(app.agent_refresh_target());
         }
         let mut terminal_hyperlinks = Vec::new();
+        let render_started = Instant::now();
         terminal.draw(|frame| {
             terminal_hyperlinks = ui::draw(frame, app);
         })?;
+        if let Some(runtime) = &local_runtime {
+            runtime.record_render(render_started.elapsed());
+        }
         paint_terminal_hyperlinks(terminal.backend_mut(), &terminal_hyperlinks)?;
         app.reap_agents();
 
@@ -810,9 +976,11 @@ fn apply_live_event(app: &mut App, event: LiveEvent, refresh: &mut RefreshRuntim
             refresh.request_primary(RefreshKind::Full, app.refresh_target());
         }
         LiveEvent::Notice(message) => {
+            local_relay::log_active(&format!("live notice {}", message));
             app.status = format!("relay notice: {message}");
         }
         LiveEvent::Error(message) => {
+            local_relay::log_active(&format!("live reconnect {}", message));
             app.status = message;
         }
     }
@@ -1863,6 +2031,14 @@ fn is_message_detail_focus(focus: Focus) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn installs_crypto_provider_idempotently() {
+        install_default_crypto_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        install_default_crypto_provider();
+    }
 
     #[test]
     fn event_channel_drain_yields_after_one_frame_budget() {
@@ -1892,6 +2068,36 @@ mod tests {
     fn rejects_malformed_runtime_assignments() {
         let values = vec!["goose".to_string()];
         assert!(parse_runtime_assignments(&values).is_err());
+    }
+
+    #[test]
+    fn parses_local_relay_controls() {
+        let defaults = Args::try_parse_from(["buzz-tui"]).unwrap();
+        assert!(!defaults.no_local_relay);
+        assert!(defaults.local_relay_dir.is_none());
+
+        let args = Args::try_parse_from([
+            "buzz-tui",
+            "--no-local-relay",
+            "--local-relay-dir",
+            "/tmp/buzz-local-test",
+        ])
+        .unwrap();
+        assert!(args.no_local_relay);
+        assert_eq!(
+            args.local_relay_dir,
+            Some(PathBuf::from("/tmp/buzz-local-test"))
+        );
+
+        let command = Args::command();
+        let cache_dir = command
+            .get_arguments()
+            .find(|argument| argument.get_id() == "local_relay_dir")
+            .unwrap();
+        assert_eq!(
+            cache_dir.get_env(),
+            Some(std::ffi::OsStr::new("BUZZ_TUI_LOCAL_RELAY_DIR"))
+        );
     }
 
     #[test]

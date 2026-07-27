@@ -3454,6 +3454,13 @@ fn draw_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Span::styled(app.status.clone(), Style::new().fg(Color::Green)),
         Span::raw("   "),
     ];
+    if let Some(status) = &app.local_relay_status {
+        spans.push(Span::styled(
+            format!("local {status}"),
+            Style::new().fg(Color::DarkGray),
+        ));
+        spans.push(Span::raw("   "));
+    }
     let typing_labels = app.typing_labels();
     if !typing_labels.is_empty() {
         spans.push(Span::styled("working ", Style::new().fg(Color::Yellow)));

@@ -39,6 +39,13 @@ pub struct LiveChannelTarget {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LiveWorkspaceTarget {
+    pub relay_url: String,
+    pub presence_pubkeys: Vec<String>,
+    pub since: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LiveEvent {
     Message(TuiMessageView),
     Edit {
@@ -62,8 +69,10 @@ pub enum LiveEvent {
 pub struct LiveRuntime {
     private_key: Option<String>,
     auth_tag: Option<String>,
-    target: Option<LiveChannelTarget>,
-    task: Option<JoinHandle<()>>,
+    channel_target: Option<LiveChannelTarget>,
+    channel_task: Option<JoinHandle<()>>,
+    workspace_target: Option<LiveWorkspaceTarget>,
+    workspace_task: Option<JoinHandle<()>>,
     tx: UnboundedSender<LiveEvent>,
 }
 
@@ -76,19 +85,23 @@ impl LiveRuntime {
         Self {
             private_key,
             auth_tag,
-            target: None,
-            task: None,
+            channel_target: None,
+            channel_task: None,
+            workspace_target: None,
+            workspace_task: None,
             tx,
         }
     }
 
     pub fn sync_active_channel(&mut self, target: Option<LiveChannelTarget>) {
-        if same_live_stream(self.target.as_ref(), target.as_ref()) {
+        if same_live_stream(self.channel_target.as_ref(), target.as_ref()) {
             return;
         }
 
-        self.stop();
-        self.target = target.clone();
+        if let Some(task) = self.channel_task.take() {
+            task.abort();
+        }
+        self.channel_target = target.clone();
 
         let Some(target) = target else {
             return;
@@ -116,13 +129,50 @@ impl LiveRuntime {
                 }
             };
         let tx = self.tx.clone();
-        self.task = Some(tokio::spawn(async move {
-            run_active_channel_subscription(
+        self.channel_task = Some(tokio::spawn(async move {
+            run_live_subscription(
                 client,
-                channel_id,
-                target.presence_pubkeys,
+                ACTIVE_CHANNEL_SUBSCRIPTION_ID,
                 target.since,
                 tx,
+                move |_client, since_cursor| channel_live_filters(channel_id, since_cursor),
+            )
+            .await;
+        }));
+    }
+
+    pub fn sync_workspace(&mut self, target: Option<LiveWorkspaceTarget>) {
+        if same_workspace_stream(self.workspace_target.as_ref(), target.as_ref()) {
+            return;
+        }
+        if let Some(task) = self.workspace_task.take() {
+            task.abort();
+        }
+        self.workspace_target = target.clone();
+        let (Some(target), Some(private_key)) = (target, self.private_key.clone()) else {
+            return;
+        };
+        let client =
+            match TuiRelayClient::new(&target.relay_url, &private_key, self.auth_tag.clone()) {
+                Ok(client) => client,
+                Err(error) => {
+                    let _ = self.tx.send(LiveEvent::Error(format!(
+                        "workspace live relay setup failed: {error}"
+                    )));
+                    return;
+                }
+            };
+        let tx = self.tx.clone();
+        self.workspace_task = Some(tokio::spawn(async move {
+            let presence_pubkeys = target.presence_pubkeys;
+            run_live_subscription(
+                client,
+                WORKSPACE_SUBSCRIPTION_ID,
+                target.since,
+                tx,
+                move |client, since_cursor| {
+                    workspace_invalidation_filters(client, &presence_pubkeys, since_cursor)
+                },
             )
             .await;
         }));
@@ -133,13 +183,17 @@ impl LiveRuntime {
             return;
         }
         self.stop();
-        self.target = None;
+        self.channel_target = None;
+        self.workspace_target = None;
         self.private_key = private_key;
         self.auth_tag = auth_tag;
     }
 
     pub fn stop(&mut self) {
-        if let Some(task) = self.task.take() {
+        if let Some(task) = self.channel_task.take() {
+            task.abort();
+        }
+        if let Some(task) = self.workspace_task.take() {
             task.abort();
         }
     }
@@ -148,37 +202,6 @@ impl LiveRuntime {
 impl Drop for LiveRuntime {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-async fn run_active_channel_subscription(
-    client: TuiRelayClient,
-    channel_id: Uuid,
-    presence_pubkeys: Vec<String>,
-    since: Option<u64>,
-    tx: UnboundedSender<LiveEvent>,
-) {
-    let channel_client = client.clone();
-    let channel_tx = tx.clone();
-    let workspace_presence_pubkeys = presence_pubkeys.clone();
-
-    tokio::select! {
-        _ = run_live_subscription(
-            channel_client,
-            ACTIVE_CHANNEL_SUBSCRIPTION_ID,
-            since,
-            channel_tx,
-            move |_client, since_cursor| channel_live_filters(channel_id, since_cursor),
-        ) => {}
-        _ = run_live_subscription(
-            client,
-            WORKSPACE_SUBSCRIPTION_ID,
-            since,
-            tx,
-            move |client, since_cursor| {
-                workspace_invalidation_filters(client, &workspace_presence_pubkeys, since_cursor)
-            },
-        ) => {}
     }
 }
 
@@ -377,6 +400,19 @@ fn same_live_stream(left: Option<&LiveChannelTarget>, right: Option<&LiveChannel
     }
 }
 
+fn same_workspace_stream(
+    left: Option<&LiveWorkspaceTarget>,
+    right: Option<&LiveWorkspaceTarget>,
+) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            left.relay_url == right.relay_url && left.presence_pubkeys == right.presence_pubkeys
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,6 +446,21 @@ mod tests {
 
         assert!(same_live_stream(Some(&left), Some(&right)));
         assert!(!same_live_stream(Some(&left), None));
+
+        let workspace_left = LiveWorkspaceTarget {
+            relay_url: left.relay_url.clone(),
+            presence_pubkeys: left.presence_pubkeys.clone(),
+            since: Some(10),
+        };
+        let workspace_right = LiveWorkspaceTarget {
+            since: Some(20),
+            ..workspace_left.clone()
+        };
+        assert!(same_workspace_stream(
+            Some(&workspace_left),
+            Some(&workspace_right)
+        ));
+        assert!(!same_workspace_stream(Some(&workspace_left), None));
     }
 
     #[test]

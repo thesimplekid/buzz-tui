@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "description": "Nostr read surfaces exercised by buzz-tui. Generated events are signed in local_relay::tests; this manifest prevents a newly added display query from silently missing fixture coverage.",
+  "surfaces": [
+    {"name": "workspace_channels", "kinds": ["nip29_group_metadata"], "tags": ["d", "name", "about", "t"]},
+    {"name": "channel_membership", "kinds": ["nip29_group_members"], "tags": ["d", "p"]},
+    {"name": "messages", "kinds": ["stream_message", "stream_message_v2", "system_message", "huddle_started"], "tags": ["h", "p"]},
+    {"name": "threads", "kinds": ["stream_message", "stream_message_v2", "forum_post", "forum_comment"], "tags": ["h", "e:root", "e:reply", "broadcast"]},
+    {"name": "message_edits", "kinds": ["stream_message_edit"], "tags": ["h", "e"]},
+    {"name": "message_deletions", "kinds": ["deletion", "nip29_delete_event"], "tags": ["h", "e"]},
+    {"name": "reactions", "kinds": ["reaction"], "tags": ["e", "p"]},
+    {"name": "feeds", "kinds": ["text_note", "stream_message", "forum_post", "git_issue", "workflow_approval_requested", "stream_reminder", "job_request", "job_progress", "job_result"], "tags": ["h", "p"]},
+    {"name": "search", "kinds": ["text_note", "stream_message", "forum_post", "forum_comment"], "tags": ["h"]},
+    {"name": "profiles", "kinds": ["metadata", "user_status", "presence_snapshot", "presence_update"], "tags": ["p"]},
+    {"name": "contacts", "kinds": ["contact_list"], "tags": ["p"]},
+    {"name": "read_state", "kinds": ["read_state"], "tags": ["d"]},
+    {"name": "channel_preferences", "kinds": ["read_state"], "tags": ["d"]},
+    {"name": "channel_sections", "kinds": ["read_state"], "tags": ["d"]},
+    {"name": "reminders", "kinds": ["event_reminder"], "tags": ["d", "e", "h", "p"]},
+    {"name": "moderation", "kinds": ["report", "deletion", "nip29_delete_event"], "tags": ["e", "p", "h"]},
+    {"name": "canvas", "kinds": ["canvas"], "tags": ["d", "h"]},
+    {"name": "custom_emoji", "kinds": ["emoji_set"], "tags": ["d", "emoji"]},
+    {"name": "social_notes", "kinds": ["text_note"], "tags": ["e", "p"]},
+    {"name": "git_repositories", "kinds": ["git_repo_announcement"], "tags": ["d"]},
+    {"name": "git_issues", "kinds": ["git_issue"], "tags": ["a", "e", "p"]},
+    {"name": "git_patches", "kinds": ["git_patch"], "tags": ["a", "e", "p"]},
+    {"name": "git_pull_requests", "kinds": ["git_pull_request", "git_pr_update", "git_status"], "tags": ["a", "e", "p"]},
+    {"name": "workflows", "kinds": ["workflow_def", "workflow_triggered", "workflow_step", "workflow_completed", "workflow_failed", "workflow_cancelled"], "tags": ["d", "h", "run", "step"]},
+    {"name": "agents", "kinds": ["agent_profile", "managed_agent"], "tags": ["d", "p", "h"]},
+    {"name": "agent_metrics", "kinds": ["workflow_step", "job_progress", "job_result"], "tags": ["p", "run"]},
+    {"name": "notes", "kinds": ["long_form"], "tags": ["d", "title", "summary", "t"]},
+    {"name": "memory", "kinds": ["agent_engram"], "tags": ["d", "p"]},
+    {"name": "direct_messages", "kinds": ["dm_visibility", "nip29_group_metadata", "nip29_group_members"], "tags": ["d", "h", "p"]},
+    {"name": "relay_members", "kinds": ["nip43_membership_list"], "tags": ["member", "p"]}
+  ],
+  "extensions": [
+    "before_id",
+    "top_level",
+    "include_summaries",
+    "feed_types",
+    "search"
+  ]
+}

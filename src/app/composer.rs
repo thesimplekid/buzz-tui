@@ -542,6 +542,8 @@ impl App {
         let was_at_end = self.selected_message >= self.messages.len().saturating_sub(1);
         let selected_id = self.selected_channel_message_id();
         let channel_id = message.channel_id.clone();
+        self.optimistic_sent_messages
+            .insert(message.id.clone(), message.clone());
         let changed = super::merge_timeline_messages(&mut self.messages, [message]);
         if !changed {
             return;

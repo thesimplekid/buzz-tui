@@ -4,8 +4,9 @@
 `buzz-client` for authenticated relay transport and supervises local ACP
 harness processes for agents:
 
-- Direct Buzz event operations for channels, messages, profile, notes, emoji,
-  workflows, memory, and workspace state.
+- Persistent local-first Nostr reads for channels, messages, profile, notes,
+  emoji, workflows, memory, and workspace state, with authenticated Buzz
+  synchronization and authoritative upstream writes.
 - A TUI-owned local managed-agent store plus built-in runtime templates for
   Goose, Codex, and Claude Code.
 - `buzz-acp` for local agent harnesses. The TUI can start and stop local ACP
@@ -71,8 +72,12 @@ Useful options:
   such as `goose`, `codex`, or `claude`.
 - `--agent-auth-tag id=value`: auth tag override for one ACP entry. This can be
   repeated alongside `--agent-key`.
-- `--refresh-interval`: seconds between active-channel and feed polling. Set to
-  `0` to disable automatic refresh.
+- `--refresh-interval`: seconds between non-blocking safety refreshes (default
+  60). Active reads and live subscriptions synchronize independently; set this
+  to `0` to disable the safety poll.
+- `--no-local-relay`: use the original direct-upstream read path.
+- `--local-relay-dir`: cache root, also configurable with
+  `BUZZ_TUI_LOCAL_RELAY_DIR`.
 - `--workspace-store`: path to the local TUI workspace list. Defaults to
   `$BUZZ_TUI_WORKSPACES`, then `$XDG_CONFIG_HOME/buzz/tui-workspaces.json`,
   then `~/.config/buzz/tui-workspaces.json`.
@@ -84,6 +89,55 @@ Useful options:
 the normal managed-agent arguments and environment through to that command;
 process containment and host-path policy remain the wrapper operator's
 responsibility.
+
+## Local relay cache
+
+The embedded relay is enabled by default. Display reads return immediately from
+an identity-scoped LMDB database and register their data scopes with a
+relay-owned synchronization coordinator. The coordinator prioritizes active
+channels, deduplicates demand, and synchronizes an identical scope at most once
+per 30 seconds. At most four upstream sync requests run at once, including no
+more than two background channel workers. Accepted live and backfill events are
+signature-checked before storage. Writes, Blossom uploads, moderation, and
+administrative operations remain authoritative at the configured Buzz relay.
+An accepted event is cached and broadcast locally only after upstream
+acceptance; this cache is **not an offline write queue**.
+
+After joined channels are discovered, two low-priority workers prefetch their
+message, thread, edit, reaction, and deletion history without requiring channel
+navigation. Initial backfills are paginated up to 10,000 events per channel;
+completed channels receive a lightweight head sync every minute. This work is
+identity- and relay-scoped and does not mirror unrelated public channels.
+
+The status bar shows `local cached`, `local syncing`, `local online`, `local
+degraded`, or `local offline`. `Degraded` means at least one request succeeded
+while another failed; `offline` means that no request in the latest sync pass
+succeeded. Cached navigation remains available in either state. The status
+area reports the latest upstream failure, and `relay.log` retains the details.
+A cold cache shows the normal empty/loading state until the first background
+sync notification redraws the affected views.
+
+The default cache root is the platform cache directory:
+
+- Linux: `$XDG_CACHE_HOME/buzz-tui/local-relay`, or
+  `~/.cache/buzz-tui/local-relay`.
+- macOS and Windows: the corresponding per-user platform cache directory.
+
+Each child database is named with a SHA-256 hash of the normalized upstream
+relay URL and active identity pubkey. Directories are owner-only on Unix, so
+identities and relays never share an event store. `relay.log` in that namespace
+records initialization, sync state, reconnects, and accepted cache writes
+without credentials. Initialization fallback is reported in the status area
+and on stderr.
+
+If the database cannot be initialized, the TUI warns and continues in direct
+mode without deleting or replacing cache data. To clear the cache manually,
+quit `buzz-tui` and remove the cache root (or only the intended hashed
+namespace). Use `--local-relay-dir` when an operator-managed location or
+separate lifecycle is preferred.
+
+Performance methodology and reproducible results are in
+[LOCAL_RELAY_BASELINE.md](LOCAL_RELAY_BASELINE.md).
 
 ## Controls
 
