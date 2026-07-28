@@ -6945,7 +6945,7 @@ mod tests {
             app.composer_mentions.get("Helper").map(String::as_str),
             Some(AGENT)
         );
-        assert!(app.has_channel_draft("one"));
+        assert_eq!(app.channel_draft_count("one"), 1);
 
         app.flush_drafts();
         app.composer.clear();
@@ -6988,7 +6988,7 @@ mod tests {
                 .map(String::as_str),
             Some(CONTACT)
         );
-        assert!(app.has_channel_draft("one"));
+        assert_eq!(app.channel_draft_count("one"), 1);
     }
 
     #[test]
@@ -7443,7 +7443,7 @@ mod tests {
         assert!(app.accept_completion());
         assert_eq!(app.composer, "see #random ");
         assert_eq!(app.composer_cursor, app.composer.len());
-        assert!(app.has_channel_draft("one"));
+        assert_eq!(app.channel_draft_count("one"), 1);
     }
 
     #[test]
@@ -7492,7 +7492,7 @@ mod tests {
         assert_eq!(app.composer, "hello");
         assert_eq!(app.composer_cursor, "hello".len());
         assert_eq!(app.focus, Focus::Composer);
-        assert!(app.has_channel_draft("one"));
+        assert_eq!(app.channel_draft_count("one"), 1);
     }
 
     #[test]

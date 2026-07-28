@@ -79,11 +79,12 @@ impl App {
         }
     }
 
-    pub fn has_channel_draft(&self, channel_id: &str) -> bool {
+    pub fn channel_draft_count(&self, channel_id: &str) -> usize {
         let prefix = format!("{}::{channel_id}::", self.active_workspace_id());
         self.channel_drafts
             .iter()
-            .any(|(key, value)| key.starts_with(&prefix) && !value.is_empty())
+            .filter(|(key, value)| key.starts_with(&prefix) && !value.trim().is_empty())
+            .count()
     }
 
     pub fn channel_has_unread(&self, channel_id: &str) -> bool {

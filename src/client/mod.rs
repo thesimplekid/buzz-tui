@@ -126,6 +126,8 @@ pub enum RelayClientError {
     WebSocket(String),
     #[error("operation timed out")]
     Timeout,
+    #[error("relay submission failed: {0}")]
+    RelaySubmission(String),
     #[error("invalid event builder input: {0}")]
     Builder(String),
     #[error("event too large: {actual} bytes exceeds relay max_message_length {max}")]
@@ -3354,7 +3356,7 @@ impl TuiRelayClient {
             return local
                 .submit_event(event)
                 .await
-                .map_err(RelayClientError::Builder);
+                .map_err(relay_submission_error);
         }
 
         let response = match self.shared.submit_event(event.clone()).await {
@@ -4892,6 +4894,10 @@ fn parse_uuid(value: &str, field: &str) -> Result<Uuid, RelayClientError> {
     Uuid::parse_str(value).map_err(|error| RelayClientError::Builder(format!("{field}: {error}")))
 }
 
+fn relay_submission_error(message: String) -> RelayClientError {
+    RelayClientError::RelaySubmission(message)
+}
+
 fn parse_event_id(value: &str, field: &str) -> Result<EventId, RelayClientError> {
     EventId::from_hex(value).map_err(|error| RelayClientError::Builder(format!("{field}: {error}")))
 }
@@ -4991,6 +4997,19 @@ mod tests {
     use super::*;
 
     const WINDOW_CHANNEL: &str = "9ba26a41-91b9-4c57-83a9-08afd46330d2";
+
+    #[test]
+    fn local_relay_submission_errors_are_not_builder_errors() {
+        let error = relay_submission_error(
+            "delivery is unknown: relay returned HTTP 503: no available server".to_string(),
+        );
+
+        assert!(matches!(&error, RelayClientError::RelaySubmission(_)));
+        assert_eq!(
+            error.to_string(),
+            "relay submission failed: delivery is unknown: relay returned HTTP 503: no available server"
+        );
+    }
 
     fn window_response(bounds_d: &str, bounds_content: &str) -> Value {
         json!([

@@ -1508,6 +1508,9 @@ async fn handle_key(
         KeyCode::Char('y') if app.focus == Focus::Sidebar => {
             app.copy_selected_channel_id_to_clipboard();
         }
+        KeyCode::Char('d') if app.focus == Focus::Sidebar => {
+            app.focus_selected_channel_drafts();
+        }
         KeyCode::Char(' ') if app.focus == Focus::Sidebar => {
             app.toggle_selected_channel_read_marker().await;
         }

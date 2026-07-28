@@ -18,6 +18,7 @@ impl App {
         match self.focus {
             Focus::Sidebar => vec![
                 hint("Enter", "open"),
+                hint("d", "drafts"),
                 hint("n", "channel"),
                 hint("m", "DM"),
                 hint("y", "copy ID"),

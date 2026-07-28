@@ -687,10 +687,10 @@ fn draw_channels(frame: &mut Frame<'_>, app: &App, area: Rect) {
         };
         let label = app.channel_display_label(channel);
         let suffix = if channel.archived { " archived" } else { "" };
-        let draft = if app.has_channel_draft(&channel.id) {
-            " draft"
-        } else {
-            ""
+        let draft = match app.channel_draft_count(&channel.id) {
+            0 => String::new(),
+            1 => " draft".to_string(),
+            count => format!(" drafts:{count}"),
         };
         let starred = if app.channel_is_starred(&channel.id) {
             " star"
@@ -1551,7 +1551,7 @@ fn draw_drafts(frame: &mut Frame<'_>, app: &App, area: Rect) {
         text.push_str("No drafts\nUnsent composer text is saved here per channel.\n");
     }
     text.push_str(
-        "\nEnter opens draft in its channel\nS sends selected draft\nD discards selected draft\nEsc returns",
+        "\nDrafts are kept until sent or discarded.\nEnter opens draft in its channel\nS sends selected draft\nD discards selected draft\nEsc returns",
     );
 
     frame.render_widget(

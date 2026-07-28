@@ -55,6 +55,36 @@ impl App {
         };
     }
 
+    /// Open the drafts inbox with the first draft for the selected sidebar
+    /// conversation highlighted.
+    pub fn focus_selected_channel_drafts(&mut self) {
+        let Some(channel) = self.channels.get(self.selected_channel) else {
+            self.status = "No conversation selected".to_string();
+            return;
+        };
+        let channel_id = channel.id.clone();
+        let channel_name = channel.name.clone();
+        let drafts = self.workspace_drafts();
+        let Some(index) = drafts
+            .iter()
+            .position(|draft| draft.channel_id == channel_id)
+        else {
+            self.status = format!("No drafts for #{channel_name}");
+            return;
+        };
+
+        let count = drafts
+            .iter()
+            .filter(|draft| draft.channel_id == channel_id)
+            .count();
+        self.selected_draft = index;
+        self.focus = Focus::Drafts;
+        self.status = format!(
+            "{count} draft{} in #{channel_name}: Enter opens, D discards",
+            if count == 1 { "" } else { "s" }
+        );
+    }
+
     pub fn selected_draft_entry(&self) -> Option<DraftEntry> {
         self.workspace_drafts().get(self.selected_draft).cloned()
     }
@@ -222,5 +252,64 @@ mod tests {
         app.flush_drafts();
         assert_eq!(app.workspace_config.drafts, app.channel_drafts);
         assert!(!app.drafts_dirty);
+    }
+
+    #[test]
+    fn sidebar_drafts_shortcut_selects_the_conversations_first_draft() {
+        use crate::app::Focus;
+        use crate::client::Channel;
+
+        let mut app = test_app();
+        app.channels = vec![
+            Channel {
+                id: "chan-1".to_string(),
+                name: "one".to_string(),
+                ..Channel::default()
+            },
+            Channel {
+                id: "chan-2".to_string(),
+                name: "two".to_string(),
+                ..Channel::default()
+            },
+        ];
+        let workspace = app.active_workspace_id().to_string();
+        app.channel_drafts.insert(
+            format!("{workspace}::chan-1::channel"),
+            "first channel".to_string(),
+        );
+        app.channel_drafts.insert(
+            format!("{workspace}::chan-2::root-1"),
+            "first thread".to_string(),
+        );
+        app.channel_drafts.insert(
+            format!("{workspace}::chan-2::root-2"),
+            "second thread".to_string(),
+        );
+        app.selected_channel = 1;
+
+        app.focus_selected_channel_drafts();
+
+        assert_eq!(app.focus, Focus::Drafts);
+        assert_eq!(app.selected_draft_entry().unwrap().content, "first thread");
+        assert_eq!(app.status, "2 drafts in #two: Enter opens, D discards");
+    }
+
+    #[test]
+    fn sidebar_drafts_shortcut_stays_put_when_conversation_has_no_draft() {
+        use crate::app::Focus;
+        use crate::client::Channel;
+
+        let mut app = test_app();
+        app.channels = vec![Channel {
+            id: "chan-1".to_string(),
+            name: "one".to_string(),
+            ..Channel::default()
+        }];
+        app.focus = Focus::Sidebar;
+
+        app.focus_selected_channel_drafts();
+
+        assert_eq!(app.focus, Focus::Sidebar);
+        assert_eq!(app.status, "No drafts for #one");
     }
 }

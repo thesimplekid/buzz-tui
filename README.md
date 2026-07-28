@@ -266,9 +266,11 @@ Performance methodology and reproducible results are in
 - `c`: focus the composer.
 - Composer text is remembered per workspace, channel, and thread, persists
   across restarts in the workspace store, and shows a `draft` marker in the
-  sidebar. Open the drafts inbox from the command palette ("Open drafts"):
-  `Enter` opens a draft in its channel, `S` sends it (confirmed), and `D`
-  discards it (confirmed).
+  sidebar (`drafts:N` when a conversation has more than one). With that
+  conversation selected in the sidebar, press `d` to open its drafts and see
+  the saved text and thread context. `Enter` opens a draft in its channel, `S`
+  sends it (confirmed), and `D` discards it (confirmed). The complete drafts
+  inbox is also available from the command palette ("Open drafts").
 - Spoilers use the desktop's `||text||` syntax (and lone-`||` block delimiters).
   Timeline previews mask spoiler content; the Message detail panel reveals it
   with a `▒` marker.
