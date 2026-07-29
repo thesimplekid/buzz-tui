@@ -976,11 +976,11 @@ fn apply_live_event(app: &mut App, event: LiveEvent, refresh: &mut RefreshRuntim
             refresh.request_primary(RefreshKind::Full, app.refresh_target());
         }
         LiveEvent::Notice(message) => {
-            local_relay::log_active(&format!("live notice {}", message));
+            local_relay::log_active(&format!("live notice {message}"));
             app.status = format!("relay notice: {message}");
         }
         LiveEvent::Error(message) => {
-            local_relay::log_active(&format!("live reconnect {}", message));
+            local_relay::log_active(&format!("live reconnect {message}"));
             app.status = message;
         }
     }

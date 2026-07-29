@@ -43,42 +43,10 @@ jobs:
           name: bundle-x86_64
           path: ./release-assets/
 
-  build-aarch64:
-    name: Build static binary (aarch64)
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v22
-      - name: Build static bundle
-        run: |
-          nix build .#buzz-tui-bundle -L
-          mkdir -p ./release-assets
-          cp -f ./result/*.tar.gz ./release-assets/
-          archive=$(find ./release-assets -maxdepth 1 -type f -name '*.tar.gz' -print -quit)
-          extract_dir=$(mktemp -d)
-          tar -xzf "$archive" -C "$extract_dir"
-          test -x "$extract_dir/buzz-tui"
-          test -x "$extract_dir/buzz-acp"
-          test -x "$extract_dir/buzz-dev-mcp"
-          "$extract_dir/buzz-tui" --help >/dev/null
-          "$extract_dir/buzz-acp" --help >/dev/null
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: bundle-aarch64
-          path: ./release-assets/
-
   upload-release:
     name: Upload binaries to release
     runs-on: ubuntu-latest
-    needs: [build-x86_64, build-aarch64]
+    needs: build-x86_64
     timeout-minutes: 10
     permissions:
       contents: write

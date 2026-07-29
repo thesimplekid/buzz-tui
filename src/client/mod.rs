@@ -4887,7 +4887,7 @@ fn non_empty(value: &str) -> Option<&str> {
 }
 
 fn repo_coordinate(repo_owner: &str, repo_id: &str) -> String {
-    format!("{}:{repo_owner}:{repo_id}", KIND_GIT_REPO_ANNOUNCEMENT)
+    format!("{KIND_GIT_REPO_ANNOUNCEMENT}:{repo_owner}:{repo_id}")
 }
 
 fn parse_uuid(value: &str, field: &str) -> Result<Uuid, RelayClientError> {

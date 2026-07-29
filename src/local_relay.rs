@@ -984,8 +984,7 @@ impl LocalRelayRuntime {
                         runtime.sync_failed.store(true, Ordering::Relaxed);
                         let error = sanitize_log(&error);
                         runtime.log(&format!(
-                            "background sync failed channel={} error={}",
-                            channel_id, error
+                            "background sync failed channel={channel_id} error={error}"
                         ));
                         let _ = runtime.notifications.send(LocalRelayEvent::Warning(format!(
                             "upstream sync failed for channel {channel_id}: {error}"
