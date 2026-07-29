@@ -20,5 +20,4 @@ run *ARGS:
     cargo run --locked -- {{ARGS}}
 
 release:
-    ./scripts/package-release.sh
-
+    nix build .#buzz-tui-bundle -L

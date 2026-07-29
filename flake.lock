@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "buzz-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1785178026,
+        "narHash": "sha256-qxOkoR44k3pr9+TmRSZWmRZRXt+56ohCrE4zwF+/nMM=",
+        "owner": "thesimplekid",
+        "repo": "buzz",
+        "rev": "151317f568c9ffef63886db7051ad5966bffcd59",
+        "type": "github"
+      },
+      "original": {
+        "owner": "thesimplekid",
+        "repo": "buzz",
+        "rev": "151317f568c9ffef63886db7051ad5966bffcd59",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1785090369,
@@ -18,6 +35,7 @@
     },
     "root": {
       "inputs": {
+        "buzz-src": "buzz-src",
         "nixpkgs": "nixpkgs"
       }
     }

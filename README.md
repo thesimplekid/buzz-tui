@@ -51,10 +51,68 @@ cargo run --locked -- \
 ## Releases and compatibility
 
 All Buzz crates in `Cargo.toml` are pinned to the same full Git commit ID.
-Release archives are built by `scripts/package-release.sh` and contain
-`buzz-tui`, `buzz-acp`, and `buzz-dev-mcp`; both sidecars are built from that
-same revision. The external `--acp-bin` and `--mcp-command` options remain
-supported for operators that supply wrappers or separately managed binaries.
+GitHub releases include fully statically linked Linux bundles for x86_64 and
+aarch64, plus a `SHA256SUMS` file. Each bundle contains compatible builds of:
+
+- `buzz-tui`: the terminal client.
+- `buzz-acp`: the local agent harness launched by the TUI.
+- `buzz-dev-mcp`: the optional development MCP server exposed to agents.
+
+The flake locks the sidecar source and verifies that its revision matches the
+Buzz dependency revision in `Cargo.toml`.
+
+### Install a release
+
+Set the release version and detect the current Linux architecture:
+
+```bash
+VERSION=0.1.0 # Replace with the release version to install.
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64 | aarch64) ;;
+  arm64) ARCH=aarch64 ;;
+  *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+esac
+```
+
+Download the bundle and checksums from the matching GitHub release:
+
+```bash
+BASE_URL="https://github.com/thesimplekid/buzz-tui/releases/download/v${VERSION}"
+curl -fLO "${BASE_URL}/buzz-tui-${VERSION}-${ARCH}.tar.gz"
+curl -fLO "${BASE_URL}/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+Extract all three executables into a directory on `PATH`:
+
+```bash
+mkdir -p "$HOME/.local/bin"
+tar -xzf "buzz-tui-${VERSION}-${ARCH}.tar.gz"
+install -m755 buzz-tui buzz-acp buzz-dev-mcp "$HOME/.local/bin/"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Run the complete bundle against a Buzz relay:
+
+```bash
+buzz-tui \
+  --relay https://your-buzz-relay.example \
+  --acp-bin buzz-acp \
+  --mcp-command buzz-dev-mcp
+```
+
+`--acp-bin` may be omitted when `buzz-acp` is on `PATH`.
+`--mcp-command` is optional; omit it if agents should not receive the
+development MCP tools. Agent runtimes such as Goose, Codex, or Claude Code
+must still be installed and authenticated separately.
+
+To build the same bundle locally:
+
+```bash
+just release
+tar -tzf result/buzz-tui-*.tar.gz
+```
 
 Source releases and issue tracking live at
 [thesimplekid/buzz-tui](https://github.com/thesimplekid/buzz-tui). See
