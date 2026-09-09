@@ -1,5 +1,4 @@
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -62,25 +61,8 @@ impl IdentityStore {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).map_err(IdentityStoreError::Write)?;
         }
-        let mut options = OpenOptions::new();
-        options.create(true).truncate(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&self.path)
+        crate::storage::write_private_file(&self.path, format!("{secret}\n").as_bytes())
             .map_err(IdentityStoreError::Write)?;
-        file.write_all(secret.as_bytes())
-            .map_err(IdentityStoreError::Write)?;
-        file.write_all(b"\n").map_err(IdentityStoreError::Write)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600))
-                .map_err(IdentityStoreError::Write)?;
-        }
         Ok(())
     }
 }

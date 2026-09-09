@@ -75,6 +75,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) -> Vec<TerminalHyperlink> {
     if app.focus == Focus::CommandPalette {
         draw_command_palette(frame, app);
     }
+    if app.focus == Focus::Help {
+        terminal_hyperlinks.clear();
+        draw_help(frame, centered_rect(76, 18, frame.area()));
+    }
     if let Some(confirm) = &app.confirm {
         draw_confirm(frame, confirm);
     }
@@ -1177,10 +1181,6 @@ fn draw_side_panel(
         draw_channel_search_detail(frame, app, area);
         return;
     }
-    if app.focus == Focus::Help {
-        draw_help(frame, area);
-        return;
-    }
     if app.focus == Focus::Sidebar {
         draw_channel_detail(frame, app, area);
         return;
@@ -1396,97 +1396,29 @@ fn agent_list_state(selected: Option<usize>, area: Rect) -> ListState {
 }
 
 fn draw_help(frame: &mut Frame<'_>, area: Rect) {
+    frame.render_widget(ratatui::widgets::Clear, area);
     let text = [
-        "Global",
-        "Ctrl-P or colon (:): command palette (primary action search)",
-        "Try: show details, show agents, backup key, switch workspace",
-        "Tab / Shift+Tab: move focus",
-        "Alt+Left / Alt+Right: navigate back / forward",
-        "r: refresh",
-        "?: show help",
-        "W: workspace switcher",
-        "q: quit",
-        "{ / }: shrink / grow the left sidebar",
-        ", / .: shrink / grow the right detail panel",
-        "Alt+Up / Alt+Down: shrink / grow the ACP Agents section",
-        "0: reset panel sizes",
-        "Destructive actions (delete, leave, archive, remove) prompt to confirm.",
+        "Ctrl-P: find any action by name",
+        "Try: create channel, pair mobile, show details, switch workspace",
         "",
-        "Conversations",
-        "o: toggle joined/open channels",
-        "O: search channels",
-        "n: create channel (Tab fields, F2 type, F3 visibility)",
-        "m: open DM",
-        "j / l: join or leave selected channel",
-        "h: hide selected DM",
-        "y: copy selected channel ID to clipboard",
-        "S / M: star or mute selected conversation",
-        "F4: cycle channel add policy",
-        "A / V: assign or remove selected channel section",
-        "E / D: edit channel name or description",
-        "t / p: set topic or purpose",
-        "u / x: add or remove member",
-        "z / Z: archive or unarchive",
-        "Delete: delete selected channel",
+        "Tab / Shift+Tab: move between panels",
+        "Up / Down: select · Enter: open channel or thread",
+        "c: compose · Enter: send · Alt+Enter: newline",
+        "Paste inserts text literally, including newlines.",
+        "/: search messages · O: find a channel · m: open a DM",
+        "e: edit your message · +: react · y: copy",
+        "PageUp: load earlier messages · r: refresh",
         "",
-        "Messages",
-        "c: compose (Alt+Enter newline, @/#/: autocomplete, Up edits last own)",
-        "B: attach files",
-        "I: send code diff",
-        "/: search messages",
-        "PageUp: load older history",
-        "PageDown / Ctrl-D: scroll selected message detail down",
-        "Ctrl-U / Home: scroll selected message detail up / top",
-        "End: jump selected message detail to bottom",
-        "y: copy selected message body to clipboard",
-        "Enter: open selected thread",
-        "e / d: edit or delete selected message",
-        "L: create a reminder for selected message",
-        "+ / -: react or remove reaction",
-        "[ / ]: forum downvote or upvote",
-        "L outside timeline: open reminders (Enter target, C complete, S snooze, D cancel)",
-        "",
-        "People And Profile",
-        "P: profile",
-        "A in Profile: upload avatar",
-        "s in Profile: cycle presence",
-        "C: contacts",
-        "A / D in Contacts: add or remove contact",
-        "@ in Contacts: mention selected contact",
-        "U: view selected user or lookup profile",
-        "Relay Access: open from command palette; A add, E role, X remove, R refresh",
-        "",
-        "Knowledge And Work",
-        "f: feed",
-        "F: cycle feed type",
-        "T: Pulse",
-        "S in Pulse: cycle source",
-        "R in Pulse: reply",
-        "v: canvas",
-        "w: workflows (Enter/I trigger, G/X approve/deny, A/E/D YAML; F2/F3 templates while editing)",
-        "N: long-form notes",
-        "G: repositories",
-        "M: selected agent memory (A create, E edit, D remove)",
-        "Open snippets from command palette (Enter insert, A create, E edit, D delete)",
-        "Y: custom emoji",
-        "",
-        "Agents",
-        "a: local ACP runtimes, managed agents, and relay directory",
-        "Enter in Agents: start or stop selected local agent",
-        "@ in Agents: mention selected managed or relay-directory agent",
-        "u in Agents: add selected managed or relay-directory agent to selected channel as bot",
-        "A / D in Agents: create or delete local managed agent",
-        "s in Agents: toggle local managed start-on-launch",
-        "F2 / F3 / F4 in Create Agent: launch, respond-to, and threading options",
-        "",
-        "Esc returns from focused panels and cancels editors.",
+        "Esc: go back or cancel · q: quit outside text fields",
+        "Drafts are kept when you leave the composer.",
+        "More actions and settings are available through Ctrl-P.",
     ]
     .join("\n");
 
     frame.render_widget(
         Paragraph::new(text)
             .wrap(Wrap { trim: false })
-            .block(panel_block("Help", true)),
+            .block(panel_block("Help · Esc to return", true)),
         area,
     );
 }

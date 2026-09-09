@@ -23,10 +23,11 @@ system-keyring = ["dep:keyring"]
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
-buzz-client = { git = "https://github.com/thesimplekid/buzz", rev = "151317f568c9ffef63886db7051ad5966bffcd59" }
-buzz-core = { git = "https://github.com/thesimplekid/buzz", rev = "151317f568c9ffef63886db7051ad5966bffcd59" }
-buzz-pairing-client = { git = "https://github.com/thesimplekid/buzz", rev = "151317f568c9ffef63886db7051ad5966bffcd59" }
-buzz-sdk = { git = "https://github.com/thesimplekid/buzz", rev = "151317f568c9ffef63886db7051ad5966bffcd59" }
+# Shared client fork rebased onto upstream main; keep every Buzz crate aligned.
+buzz-client = { git = "https://github.com/thesimplekid/buzz", rev = "bca067d8cf5c84236d70ee386442879256afba2a" }
+buzz-pairing-client = { git = "https://github.com/thesimplekid/buzz", rev = "bca067d8cf5c84236d70ee386442879256afba2a" }
+buzz-core = { git = "https://github.com/thesimplekid/buzz", rev = "bca067d8cf5c84236d70ee386442879256afba2a" }
+buzz-sdk = { git = "https://github.com/thesimplekid/buzz", rev = "bca067d8cf5c84236d70ee386442879256afba2a" }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = "0.29"
@@ -47,14 +48,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
+tempfile = "3"
 tokio = { version = "1", features = ["io-util", "process", "rt-multi-thread", "macros", "signal", "sync", "time"] }
 tokio-tungstenite = "=0.26.2"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1.8"
-
-[dev-dependencies]
-tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["signal"] }

@@ -193,12 +193,26 @@ impl App {
         self.contact_input.pop();
     }
 
+    async fn contacts_for_update(&self) -> Result<Vec<crate::client::Contact>, String> {
+        let client = self.native_relay_client()?.authoritative();
+        client
+            .contact_list(&client.public_key_hex())
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn add_contact(&mut self) {
         let Some(contact) = parse_contact_input(&self.contact_input) else {
             self.status = "Type pubkey [relay_url] [petname]".to_string();
             return;
         };
-        let mut contacts = self.contacts.clone();
+        let mut contacts = match self.contacts_for_update().await {
+            Ok(contacts) => contacts,
+            Err(error) => {
+                self.status = format!("contacts refresh: {error}");
+                return;
+            }
+        };
         if let Some(existing) = contacts
             .iter_mut()
             .find(|entry| entry.pubkey == contact.pubkey)
@@ -229,7 +243,13 @@ impl App {
             self.status = "No contact selected".to_string();
             return;
         };
-        let mut contacts = self.contacts.clone();
+        let mut contacts = match self.contacts_for_update().await {
+            Ok(contacts) => contacts,
+            Err(error) => {
+                self.status = format!("contacts refresh: {error}");
+                return;
+            }
+        };
         contacts.retain(|entry| entry.pubkey != contact.pubkey);
         match self.set_contact_list_native(&contacts).await {
             Ok(_) => {
@@ -302,8 +322,8 @@ impl App {
             self.status = "Type a pubkey or display name".to_string();
             return;
         }
-        if query.len() == 64 && query.chars().all(|ch| ch.is_ascii_hexdigit()) {
-            self.load_user_profile(&query).await;
+        if let Ok(pubkey) = crate::client::normalize_pubkey(&query, "pubkey") {
+            self.load_user_profile(&pubkey).await;
             return;
         }
 

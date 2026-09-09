@@ -42,6 +42,14 @@ pub struct CompletionState {
 }
 
 impl App {
+    pub fn composer_insert_text(&mut self, text: &str) {
+        let cursor = normalize_cursor(&self.composer, self.composer_cursor);
+        self.composer.insert_str(cursor, text);
+        self.composer_cursor = cursor + text.len();
+        self.composer_completion = None;
+        self.save_active_channel_draft();
+    }
+
     pub fn composer_push(&mut self, ch: char) {
         if ch != '\n' && ch != '\r' {
             let cursor = normalize_cursor(&self.composer, self.composer_cursor);
@@ -519,6 +527,13 @@ impl App {
             edited_at: None,
             edit_event_id: None,
         };
+        let draft = super::drafts::DraftEntry {
+            key: self.draft_key(&channel.id),
+            channel_id: channel.id.clone(),
+            thread_root: reply_to.clone(),
+            content: self.composer.clone(),
+            mention_pubkeys_by_name: self.composer_mentions.clone(),
+        };
         self.apply_optimistic_sent_message(optimistic);
         self.composer.clear();
         self.composer_mentions.clear();
@@ -532,6 +547,7 @@ impl App {
         };
         ComposerSubmit::Queued(Box::new(PendingMessageSend {
             client,
+            draft,
             event,
             channel_name: channel.name,
             reply_to,

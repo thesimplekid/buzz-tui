@@ -1,5 +1,5 @@
+use crate::storage::write_private_file;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -270,24 +270,6 @@ impl WorkspaceConfig {
     pub fn next_snippet_id(&self, name: &str) -> String {
         snippet_id(name, &self.snippets)
     }
-}
-
-fn write_private_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(content)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
 }
 
 pub fn validate_repos_dir(path: &str) -> Result<String, WorkspaceError> {

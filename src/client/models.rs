@@ -326,6 +326,8 @@ pub struct CanvasDocument {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Workflow {
+    #[serde(default)]
+    pub event_id: String,
     pub workflow_id: String,
     pub content: String,
     pub created_at: u64,
@@ -871,21 +873,7 @@ pub struct RelayInformation {
 }
 
 fn thread_root_tag(value: &Value) -> Option<String> {
-    let mut root = None;
-    let mut reply = None;
-    for tag in value.get("tags")?.as_array()? {
-        let parts = tag.as_array()?;
-        if parts.first().and_then(Value::as_str) != Some("e") {
-            continue;
-        }
-        let id = parts.get(1).and_then(Value::as_str)?;
-        match parts.get(3).and_then(Value::as_str) {
-            Some("root") => root = Some(id.to_string()),
-            Some("reply") => reply = Some(id.to_string()),
-            _ => {}
-        }
-    }
-    root.or(reply)
+    super::find_root_from_tags(value.get("tags")).map(|id| id.to_hex())
 }
 
 fn string_field(value: &Value, key: &str) -> Option<String> {

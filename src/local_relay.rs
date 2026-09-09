@@ -397,7 +397,11 @@ pub struct LocalRelayRuntime {
 }
 
 impl LocalRelayRuntime {
-    fn open(root: &Path, relay_url: &str, identity_pubkey: &str) -> Result<Self, String> {
+    pub(crate) fn open(
+        root: &Path,
+        relay_url: &str,
+        identity_pubkey: &str,
+    ) -> Result<Self, String> {
         ensure_private_directory(root)?;
         let namespace = namespace_key(relay_url, identity_pubkey);
         let path = root.join(&namespace);
@@ -1789,27 +1793,15 @@ fn top_level_matches(event: &Event) -> bool {
 }
 
 fn reply_root(event: &Event) -> Option<String> {
-    event.tags.iter().find_map(|tag| {
-        let parts = tag.as_slice();
-        (parts.first().map(String::as_str) == Some("e")
-            && parts.get(3).map(String::as_str) == Some("root"))
-        .then(|| parts.get(1).cloned())
-        .flatten()
-    })
+    buzz_core::nip10::parse_thread_markers(&event.tags)
+        .resolve()
+        .map(|(root, _)| root)
 }
 
 fn reply_parent(event: &Event) -> Option<String> {
-    event
-        .tags
-        .iter()
-        .find_map(|tag| {
-            let parts = tag.as_slice();
-            (parts.first().map(String::as_str) == Some("e")
-                && parts.get(3).map(String::as_str) == Some("reply"))
-            .then(|| parts.get(1).cloned())
-            .flatten()
-        })
-        .or_else(|| reply_root(event))
+    buzz_core::nip10::parse_thread_markers(&event.tags)
+        .resolve()
+        .map(|(_, parent)| parent)
 }
 
 fn tag_value(event: &Event, name: &str) -> Option<String> {
@@ -2038,6 +2030,21 @@ mod tests {
         )
         .unwrap();
         (runtime, temp)
+    }
+
+    #[test]
+    fn cached_thread_classification_matches_relay_for_direct_replies_and_root_only_tags() {
+        let keys = Keys::generate();
+        let id = "a".repeat(64);
+        for (marker, expected_root) in [("reply", Some(id.clone())), ("root", None)] {
+            let event = EventBuilder::new(Kind::Custom(9), "body")
+                .tag(Tag::parse(["e", &id, "", marker]).unwrap())
+                .sign_with_keys(&keys)
+                .unwrap();
+            assert_eq!(reply_root(&event), expected_root);
+            assert_eq!(reply_parent(&event), expected_root);
+            assert_eq!(top_level_matches(&event), expected_root.is_none());
+        }
     }
 
     #[test]

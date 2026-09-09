@@ -13,6 +13,7 @@ mod memory;
 mod onboarding;
 mod refresh;
 mod render;
+mod storage;
 mod ui;
 mod workspace;
 
@@ -28,8 +29,8 @@ use buzz_pairing_client::{
 use clap::Parser;
 use crossterm::cursor::{MoveTo, RestorePosition, SavePosition};
 use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
-    MouseButton, MouseEvent, MouseEventKind,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use crossterm::style::{
     Attribute, Color as CrosstermColor, Print, SetAttribute, SetForegroundColor,
@@ -46,7 +47,7 @@ use crate::acp::{AcpSupervisor, AcpSupervisorConfig, AgentRuntime, AgentStatus};
 use crate::agent_store::{managed_agent_store_path, ManagedAgentStore};
 use crate::cli::BuzzCli;
 use crate::client::{Message, TuiRelayClient, UserProfile};
-use crate::live::{LiveEvent, LiveRuntime};
+use crate::live::{LiveEvent, LiveRuntime, TypingRuntime};
 use crate::refresh::{
     AgentRefreshEvent, AgentRefreshRuntime, ReadStateSyncRuntime, RefreshEvent, RefreshKind,
     RefreshRuntime,
@@ -57,14 +58,14 @@ const MAX_EVENTS_PER_FRAME: usize = 256;
 
 #[derive(Debug)]
 struct MessageSendResult {
-    event_id: String,
-    channel_name: String,
-    reply_to: Option<String>,
+    pending: PendingMessageSend,
     result: Result<(), String>,
 }
 
 #[derive(Debug)]
 struct PaletteSearchResult {
+    relay_url: String,
+    public_key: String,
     query: String,
     messages: Vec<Message>,
     profiles: Vec<UserProfile>,
@@ -155,6 +156,11 @@ struct Session {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     install_default_crypto_provider();
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = restore_terminal();
+        previous_hook(info);
+    }));
     let args = Args::parse();
     let mut local_relay_config = local_relay::LocalRelayConfig::platform_default();
     local_relay_config.enabled = !args.no_local_relay;
@@ -197,7 +203,7 @@ async fn main() -> anyhow::Result<()> {
         });
     let mut workspace_config = workspace_config;
     let onboarding_warning = if session_config.private_key.is_none() {
-        install_terminal()?;
+        let terminal_guard = TerminalGuard::enter()?;
         let backend = CrosstermBackend::new(io::stdout());
         let mut terminal = Terminal::new(backend)?;
         let result = onboarding::run(
@@ -209,7 +215,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .await;
         let _ = terminal.clear();
-        restore_terminal()?;
+        terminal_guard.restore()?;
         let result = result?;
         session_config.private_key = Some(result.private_key);
         result.warning
@@ -259,7 +265,7 @@ async fn main() -> anyhow::Result<()> {
     });
     let shutdown_rx = install_shutdown_signal_handler();
 
-    install_terminal()?;
+    let terminal_guard = TerminalGuard::enter()?;
     let result = run_app(
         &mut app,
         &session_config,
@@ -272,7 +278,7 @@ async fn main() -> anyhow::Result<()> {
         local_relay::active_for(app.cli.relay_url(), &pubkey)
             .map(|runtime| runtime.metrics_log_line())
     });
-    restore_terminal()?;
+    terminal_guard.restore()?;
     if let Some(metrics) = local_metrics {
         eprintln!("buzz-tui local relay metrics: {metrics}");
     }
@@ -473,16 +479,50 @@ fn owner_pubkey_from_private_key(private_key: Option<&str>) -> Option<String> {
         .map(|keys| keys.public_key().to_hex().to_ascii_lowercase())
 }
 
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn enter() -> io::Result<Self> {
+        install_terminal()?;
+        Ok(Self)
+    }
+
+    fn restore(self) -> io::Result<()> {
+        let result = restore_terminal();
+        std::mem::forget(self);
+        result
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = restore_terminal();
+    }
+}
+
 fn install_terminal() -> io::Result<()> {
     enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+    if let Err(error) = execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste
+    ) {
+        let _ = restore_terminal();
+        return Err(error);
+    }
     Ok(())
 }
 
 fn restore_terminal() -> io::Result<()> {
-    disable_raw_mode()?;
-    execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen)?;
-    Ok(())
+    let raw = disable_raw_mode();
+    let screen = execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen
+    );
+    raw.and(screen)
 }
 
 fn paint_terminal_hyperlinks(
@@ -495,6 +535,10 @@ fn paint_terminal_hyperlinks(
 
     queue!(writer, SavePosition)?;
     for link in links {
+        // These spans bypass Ratatui and are written directly to the terminal.
+        if link.url.chars().any(char::is_control) || link.text.chars().any(char::is_control) {
+            continue;
+        }
         let open = format!("\x1b]8;;{}\x1b\\", link.url);
         queue!(
             writer,
@@ -558,6 +602,8 @@ async fn run_app(
     let (palette_tx, mut palette_rx) =
         tokio::sync::mpsc::unbounded_channel::<PaletteSearchResult>();
     let (pairing_tx, mut pairing_rx) = tokio::sync::mpsc::unbounded_channel::<PairingEvent>();
+    let mut typing_context = (None, None);
+    let mut typing = TypingRuntime::default();
     let mut live = LiveRuntime::new(app.cli.private_key(), app.cli.auth_tag(), live_tx);
     let mut refresh = RefreshRuntime::new(refresh_tx);
     let mut agent_refresh = AgentRefreshRuntime::new(agent_refresh_tx);
@@ -672,8 +718,17 @@ async fn run_app(
                 local_runtime = None;
             }
         }
+        let current_typing_context = (app.active_channel_id.clone(), app.thread_root.clone());
+        if typing_context != current_typing_context {
+            app.typing_pubkeys.clear();
+            typing_context = current_typing_context;
+        }
         let mut workspace_changed = false;
-        for event in drain_channel(&mut live_rx) {
+        for update in drain_channel(&mut live_rx) {
+            if !live.is_current(&update) {
+                continue;
+            }
+            let event = update.event;
             if event == LiveEvent::WorkspaceChanged {
                 workspace_changed = true;
             } else {
@@ -739,7 +794,11 @@ async fn run_app(
             apply_message_send_result(app, result, &mut refresh);
         }
         for result in drain_channel(&mut palette_rx) {
-            if app.focus == Focus::CommandPalette && app.palette_query.trim() == result.query {
+            if app.focus == Focus::CommandPalette
+                && app.palette_query.trim() == result.query
+                && app.cli.relay_url() == result.relay_url
+                && app.cli.public_key_hex().as_deref() == Some(result.public_key.as_str())
+            {
                 app.search_results = result.messages;
                 app.apply_profiles(result.profiles);
             }
@@ -856,7 +915,9 @@ async fn run_app(
         }
 
         if event::poll(Duration::from_millis(150))? {
+            let composer_before = app.composer.clone();
             match event::read()? {
+                Event::Paste(text) => paste_text(app, &text),
                 Event::Key(key) => {
                     let focus_before = app.focus;
                     let selected_message_before = app.selected_timeline_message_id();
@@ -886,6 +947,20 @@ async fn run_app(
                     last_refresh = Instant::now();
                 }
                 _ => {}
+            }
+            if app.focus == Focus::Composer
+                && app.edit_target.is_none()
+                && app.timeline_mode == app::TimelineMode::Channel
+                && !app.composer.is_empty()
+                && app.composer != composer_before
+            {
+                if let (Some(channel), Some(key)) = (app.active_channel(), app.cli.private_key()) {
+                    if let Ok(client) =
+                        TuiRelayClient::new(app.cli.relay_url(), &key, app.cli.auth_tag())
+                    {
+                        typing.notify(client, &channel.id, app.thread_root.as_deref());
+                    }
+                }
             }
         }
 
@@ -963,14 +1038,49 @@ fn apply_live_event(app: &mut App, event: LiveEvent, refresh: &mut RefreshRuntim
         } => {
             app.apply_live_edit(&target_id, &pubkey, content, created_at, event_id);
         }
-        LiveEvent::Delete { target_ids } => {
-            app.apply_live_deletions(&target_ids);
+        LiveEvent::Delete {
+            target_ids,
+            pubkey,
+            moderator,
+        } => {
+            let authorized = target_ids
+                .iter()
+                .filter(|id| {
+                    moderator
+                        || app
+                            .messages
+                            .iter()
+                            .any(|message| message.id == **id && message.pubkey == pubkey)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            app.apply_live_deletions(&authorized);
+            if app
+                .selected_reactions
+                .iter()
+                .any(|reaction| reaction.pubkeys.contains(&pubkey))
+            {
+                refresh.request_hydrate(app.hydrate_target(std::collections::BTreeSet::new()));
+            }
             // A deleted edit must reveal the previous revision, which requires
             // rebuilding the auxiliary overlay from relay history.
             refresh.request_primary(RefreshKind::Active, app.refresh_target());
         }
-        LiveEvent::Typing { pubkey } => {
-            app.apply_typing_indicator(pubkey);
+        LiveEvent::ReactionsChanged { target_ids } => {
+            if app
+                .selected_timeline_message_id()
+                .is_some_and(|id| target_ids.contains(&id))
+            {
+                refresh.request_hydrate(app.hydrate_target(std::collections::BTreeSet::new()));
+            }
+        }
+        LiveEvent::Typing {
+            pubkey,
+            thread_root,
+        } => {
+            if app.thread_root == thread_root {
+                app.apply_typing_indicator(pubkey);
+            }
         }
         LiveEvent::WorkspaceChanged => {
             refresh.request_primary(RefreshKind::Full, app.refresh_target());
@@ -1062,7 +1172,6 @@ fn spawn_message_send(
     pending: PendingMessageSend,
     tx: tokio::sync::mpsc::UnboundedSender<MessageSendResult>,
 ) {
-    let event_id = pending.event.id.to_hex();
     tokio::spawn(async move {
         let result = pending
             .client
@@ -1070,12 +1179,7 @@ fn spawn_message_send(
             .await
             .map(|_| ())
             .map_err(|error| error.to_string());
-        let _ = tx.send(MessageSendResult {
-            event_id,
-            channel_name: pending.channel_name,
-            reply_to: pending.reply_to,
-            result,
-        });
+        let _ = tx.send(MessageSendResult { pending, result });
     });
 }
 
@@ -1094,6 +1198,8 @@ fn spawn_palette_search(
     ) else {
         return;
     };
+    let relay_url = app.cli.relay_url().to_string();
+    let public_key = client.public_key_hex();
     tokio::spawn(async move {
         let filters = [TuiRelayClient::search_filter(&query, 50)];
         let (messages, profiles) = tokio::join!(
@@ -1106,6 +1212,8 @@ fn spawn_palette_search(
             .map(Message::from)
             .collect();
         let _ = tx.send(PaletteSearchResult {
+            relay_url,
+            public_key,
             query,
             messages,
             profiles: profiles.unwrap_or_default(),
@@ -1120,16 +1228,21 @@ fn apply_message_send_result(
 ) {
     match result.result {
         Ok(()) => {
-            app.status = if result.reply_to.is_some() {
-                format!("Replied in #{}", result.channel_name)
+            app.status = if result.pending.reply_to.is_some() {
+                format!("Replied in #{}", result.pending.channel_name)
             } else {
-                format!("Sent to #{}", result.channel_name)
+                format!("Sent to #{}", result.pending.channel_name)
             };
             refresh.request_primary(RefreshKind::Active, app.refresh_target());
         }
         Err(error) => {
-            app.remove_timeline_message(&result.event_id);
-            app.status = format!("send: {error}");
+            app.remove_timeline_message(&result.pending.event.id.to_hex());
+            let saved = app.recover_failed_draft(result.pending.draft);
+            app.status = if saved {
+                format!("send: {error}; text saved in drafts")
+            } else {
+                format!("send: {error}; draft kept in memory but could not be saved")
+            };
         }
     }
 }
@@ -1159,6 +1272,9 @@ async fn handle_key(
     key: KeyEvent,
     send_tx: &tokio::sync::mpsc::UnboundedSender<MessageSendResult>,
 ) {
+    if key.kind == KeyEventKind::Release {
+        return;
+    }
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         app.quit();
         return;
@@ -1884,61 +2000,69 @@ async fn handle_key(
         }
         KeyCode::Backspace if is_channel_input_focus(app.focus) => app.channel_action_pop(),
         KeyCode::Backspace if app.focus == Focus::CanvasEdit => app.canvas_draft_pop(),
-        KeyCode::Char(ch) if app.focus == Focus::CommandPalette => app.palette_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::Composer => app.composer_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::Attachment => app.attachment_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::Diff => app.diff_input_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::Search => app.search_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::ChannelSearch => app.channel_search_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::CreateChannel => app.new_channel_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::DirectMessage => app.dm_pubkey_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::CreateAgent => app.new_agent_name_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::ProfileEdit => app.profile_input_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::ProfileAvatarUpload => {
-            app.profile_upload_push(ch);
+        KeyCode::Char(ch) => insert_text_character(app, ch),
+        _ => {}
+    }
+}
+
+fn insert_text_character(app: &mut App, ch: char) {
+    match app.focus {
+        Focus::CommandPalette => app.palette_push(ch),
+        Focus::Composer => app.composer_push(ch),
+        Focus::Attachment => app.attachment_push(ch),
+        Focus::Diff => app.diff_input_push(ch),
+        Focus::Search => app.search_push(ch),
+        Focus::ChannelSearch => app.channel_search_push(ch),
+        Focus::CreateChannel => app.new_channel_push(ch),
+        Focus::DirectMessage => app.dm_pubkey_push(ch),
+        Focus::CreateAgent => app.new_agent_name_push(ch),
+        Focus::ProfileEdit => app.profile_input_push(ch),
+        Focus::ProfileAvatarUpload => app.profile_upload_push(ch),
+        Focus::ContactAdd => app.contact_input_push(ch),
+        Focus::UserLookup => app.user_lookup_push(ch),
+        Focus::NoteEdit => app.note_input_push(ch),
+        Focus::WorkflowEdit => app.workflow_yaml_push(ch),
+        Focus::WorkflowInputs => app.workflow_inputs_push(ch),
+        Focus::WorkflowApproval => app.workflow_approval_push(ch),
+        Focus::ReminderCreate => app.reminder_note_push(ch),
+        Focus::MessageReport => app.message_report_push(ch),
+        Focus::RepoCreate => app.repo_input_push(ch),
+        Focus::RepoIssueCreate => app.repo_issue_input_push(ch),
+        Focus::RepoPatchCreate => app.repo_patch_input_push(ch),
+        Focus::MemoryEdit => app.memory_input_push(ch),
+        Focus::MemoryPatch => app.memory_patch_input_push(ch),
+        Focus::SnippetEdit => app.snippet_input_push(ch),
+        Focus::EmojiEdit => app.emoji_input_push(ch),
+        Focus::EmojiImport => app.emoji_import_push(ch),
+        Focus::WorkspaceAdd => app.workspace_input_push(ch),
+        Focus::CanvasEdit => app.canvas_draft_push(ch),
+        Focus::AddRelayMember | Focus::RemoveRelayMember | Focus::ChangeRelayMemberRole => {
+            app.relay_member_input_push(ch)
         }
-        KeyCode::Char(ch) if app.focus == Focus::ContactAdd => app.contact_input_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::UserLookup => app.user_lookup_push(ch),
-        KeyCode::Char(ch)
-            if matches!(
-                app.focus,
-                Focus::AddRelayMember | Focus::RemoveRelayMember | Focus::ChangeRelayMemberRole
-            ) =>
-        {
-            app.relay_member_input_push(ch);
-        }
-        KeyCode::Char(ch) if app.focus == Focus::NoteEdit => app.note_input_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::WorkflowEdit => app.workflow_yaml_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::WorkflowInputs => app.workflow_inputs_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::WorkflowApproval => {
-            app.workflow_approval_push(ch);
-        }
-        KeyCode::Char(ch) if app.focus == Focus::ReminderCreate => app.reminder_note_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::MessageReport => app.message_report_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::RepoCreate => app.repo_input_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::RepoIssueCreate => {
-            app.repo_issue_input_push(ch);
-        }
-        KeyCode::Char(ch) if app.focus == Focus::RepoPatchCreate => {
-            app.repo_patch_input_push(ch);
-        }
-        KeyCode::Char(ch) if app.focus == Focus::MemoryEdit => app.memory_input_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::MemoryPatch => app.memory_patch_input_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::SnippetEdit => app.snippet_input_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::EmojiEdit => app.emoji_input_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::EmojiImport => app.emoji_import_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::WorkspaceAdd => app.workspace_input_push(ch),
-        KeyCode::Char(ch)
-            if matches!(
-                app.focus,
-                Focus::IdentityReplace | Focus::IdentityRecovery | Focus::WorkspaceAuthorization
-            ) =>
-        {
+        Focus::IdentityReplace | Focus::IdentityRecovery | Focus::WorkspaceAuthorization => {
             app.identity_input_push(ch)
         }
-        KeyCode::Char(ch) if is_channel_input_focus(app.focus) => app.channel_action_push(ch),
-        KeyCode::Char(ch) if app.focus == Focus::CanvasEdit => app.canvas_draft_push(ch),
+        focus if is_channel_input_focus(focus) => app.channel_action_push(ch),
         _ => {}
+    }
+}
+
+fn paste_text(app: &mut App, text: &str) {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text: String = text
+        .chars()
+        .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+        .collect();
+    if app.focus == Focus::Composer {
+        app.composer_insert_text(&text);
+    } else {
+        for ch in text.chars() {
+            if ch == '\n' && app.focus == Focus::WorkflowEdit {
+                app.workflow_yaml_newline();
+            } else if !ch.is_control() {
+                insert_text_character(app, ch);
+            }
+        }
     }
 }
 
@@ -2035,6 +2159,73 @@ fn is_message_detail_focus(focus: Focus) -> bool {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn live_deletions_require_authorship_or_relay_moderation() {
+        let mut app = crate::app::tests::test_app();
+        app.messages.push(Message {
+            id: "message".into(),
+            pubkey: "author".into(),
+            ..Default::default()
+        });
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut refresh = RefreshRuntime::new(tx);
+        apply_live_event(
+            &mut app,
+            LiveEvent::Delete {
+                target_ids: vec!["message".into()],
+                pubkey: "stranger".into(),
+                moderator: false,
+            },
+            &mut refresh,
+        );
+        assert_eq!(app.messages.len(), 1);
+        apply_live_event(
+            &mut app,
+            LiveEvent::Delete {
+                target_ids: vec!["message".into()],
+                pubkey: "author".into(),
+                moderator: false,
+            },
+            &mut refresh,
+        );
+        assert!(app.messages.is_empty());
+    }
+
+    #[test]
+    fn hyperlink_overlay_never_prints_controls_from_a_message_label() {
+        let mut output = Vec::new();
+        paint_terminal_hyperlinks(
+            &mut output,
+            &[ui::TerminalHyperlink {
+                x: 0,
+                y: 0,
+                width: 4,
+                text: "label\u{1b}]52;c;malicious\u{7}".into(),
+                url: "https://example.com".into(),
+            }],
+        )
+        .unwrap();
+        assert!(!String::from_utf8_lossy(&output).contains("malicious"));
+    }
+
+    #[test]
+    fn paste_is_literal_and_multiline_without_triggering_shortcuts() {
+        let mut app = crate::app::tests::test_app();
+        app.focus = Focus::Composer;
+        app.composer = "αω".into();
+        app.composer_cursor = "α".len();
+        paste_text(&mut app, "one\r\ntwo\tthree\u{7}");
+        assert_eq!(app.composer, "αone\ntwo\tthreeω");
+        assert_eq!(app.composer_cursor, "αone\ntwo\tthree".len());
+        app.focus = Focus::Sidebar;
+        paste_text(&mut app, "q\nd");
+        assert!(!app.should_quit);
+        app.focus = Focus::IdentityReplace;
+        paste_text(&mut app, "generate");
+        assert_eq!(app.identity_input, "generate");
+        assert_eq!(app.focus, Focus::IdentityReplace);
+    }
 
     #[test]
     fn installs_crypto_provider_idempotently() {

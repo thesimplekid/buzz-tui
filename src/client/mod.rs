@@ -17,12 +17,11 @@ use buzz_core::kind::{
     KIND_HUDDLE_STARTED, KIND_LONG_FORM, KIND_MANAGED_AGENT, KIND_NIP29_GROUP_MEMBERS,
     KIND_NIP29_GROUP_METADATA, KIND_NIP43_MEMBERSHIP_LIST, KIND_PRESENCE_SNAPSHOT,
     KIND_PRESENCE_UPDATE, KIND_REACTION, KIND_READ_STATE, KIND_REPORT, KIND_STREAM_MESSAGE,
-    KIND_STREAM_MESSAGE_EDIT, KIND_STREAM_MESSAGE_V2, KIND_SYSTEM_MESSAGE, KIND_TEXT_NOTE,
-    KIND_TYPING_INDICATOR, KIND_USER_STATUS, KIND_WORKFLOW_CANCELLED, KIND_WORKFLOW_COMPLETED,
-    KIND_WORKFLOW_DEF, KIND_WORKFLOW_FAILED, KIND_WORKFLOW_STEP_COMPLETED,
-    KIND_WORKFLOW_STEP_FAILED, KIND_WORKFLOW_STEP_STARTED, KIND_WORKFLOW_TRIGGER,
-    KIND_WORKFLOW_TRIGGERED, RELAY_ADMIN_ADD_MEMBER, RELAY_ADMIN_CHANGE_ROLE,
-    RELAY_ADMIN_REMOVE_MEMBER,
+    KIND_STREAM_MESSAGE_EDIT, KIND_STREAM_MESSAGE_V2, KIND_TEXT_NOTE, KIND_TYPING_INDICATOR,
+    KIND_USER_STATUS, KIND_WORKFLOW_CANCELLED, KIND_WORKFLOW_COMPLETED, KIND_WORKFLOW_DEF,
+    KIND_WORKFLOW_FAILED, KIND_WORKFLOW_STEP_COMPLETED, KIND_WORKFLOW_STEP_FAILED,
+    KIND_WORKFLOW_STEP_STARTED, KIND_WORKFLOW_TRIGGER, KIND_WORKFLOW_TRIGGERED,
+    RELAY_ADMIN_ADD_MEMBER, RELAY_ADMIN_CHANGE_ROLE, RELAY_ADMIN_REMOVE_MEMBER,
 };
 use buzz_sdk::mentions::{extract_nostr_uris, normalize_mention_pubkeys, strip_code_regions};
 use buzz_sdk::{
@@ -33,8 +32,8 @@ use chrono::{Local, TimeZone};
 use nostr::nips::nip01::Coordinate;
 use nostr::nips::nip44::{self, Version};
 use nostr::{
-    Alphabet, Event, EventBuilder, EventId, Filter, FromBech32, Keys, Kind, PublicKey,
-    SingleLetterTag, Tag, Timestamp, ToBech32,
+    Alphabet, Event, EventBuilder, EventId, Filter, Keys, Kind, PublicKey, SingleLetterTag, Tag,
+    Timestamp, ToBech32,
 };
 use rand::RngExt;
 use serde_json::json;
@@ -81,6 +80,15 @@ const HISTORY_PAGE_LIMIT: u32 = 500;
 const CHANNEL_WINDOW_KINDS: [u32; 11] = [
     9, 40002, 40008, 40099, 43001, 43002, 43003, 43004, 43005, 43006, 48100,
 ];
+
+/// Content kinds shared by history, live delivery, and the TUI projection.
+pub fn is_timeline_message_kind(kind: u64) -> bool {
+    CHANNEL_WINDOW_KINDS
+        .iter()
+        .any(|candidate| u64::from(*candidate) == kind)
+        || kind == u64::from(buzz_core::kind::KIND_FORUM_POST)
+        || kind == u64::from(buzz_core::kind::KIND_FORUM_COMMENT)
+}
 
 /// Top-level rows requested when opening a channel via a NIP-CW window.
 pub const CHANNEL_WINDOW_HEAD_LIMIT: u32 = 80;
@@ -190,6 +198,35 @@ impl TuiRelayClient {
         })
     }
 
+    /// Use relay reads when deriving a replacement write. A cached snapshot can
+    /// be empty or stale; publishing from it would erase newer remote fields.
+    pub fn authoritative(&self) -> Self {
+        Self {
+            local: None,
+            ..self.clone()
+        }
+    }
+
+    pub fn relay_url(&self) -> &str {
+        self.shared.relay_http_url()
+    }
+
+    pub fn build_typing_event(
+        &self,
+        channel_id: &str,
+        thread_root: Option<&str>,
+    ) -> Result<Event, RelayClientError> {
+        let channel = parse_uuid(channel_id, "channel id")?.to_string();
+        let mut tags = vec![parse_tag(["h", &channel])?];
+        if let Some(root) = thread_root {
+            let root = parse_event_id(root, "thread root")?.to_hex();
+            tags.push(parse_tag(["e", &root, "", "reply"])?);
+        }
+        self.sign_event(
+            EventBuilder::new(Kind::Custom(KIND_TYPING_INDICATOR as u16), "").tags(tags),
+        )
+    }
+
     pub fn public_key_hex(&self) -> String {
         self.shared.public_key().to_hex()
     }
@@ -200,19 +237,19 @@ impl TuiRelayClient {
 
     pub fn channel_messages_filter(channel_id: Uuid, since: Option<u64>) -> Filter {
         let filter = Filter::new()
-            .kinds([
-                Kind::Custom(KIND_STREAM_MESSAGE as u16),
-                Kind::Custom(KIND_STREAM_MESSAGE_V2 as u16),
-                Kind::Custom(KIND_STREAM_MESSAGE_EDIT as u16),
-                Kind::Custom(KIND_REACTION as u16),
-                Kind::Custom(buzz_core::kind::KIND_DELETION as u16),
-                Kind::Custom(buzz_core::kind::KIND_NIP29_DELETE_EVENT as u16),
-                Kind::Custom(buzz_core::kind::KIND_STREAM_MESSAGE_DIFF as u16),
-                Kind::Custom(buzz_core::kind::KIND_FORUM_POST as u16),
-                Kind::Custom(buzz_core::kind::KIND_FORUM_COMMENT as u16),
-                Kind::Custom(KIND_SYSTEM_MESSAGE as u16),
-                Kind::Custom(KIND_HUDDLE_STARTED as u16),
-            ])
+            .kinds(
+                CHANNEL_WINDOW_KINDS
+                    .into_iter()
+                    .chain([
+                        KIND_STREAM_MESSAGE_EDIT,
+                        KIND_REACTION,
+                        buzz_core::kind::KIND_DELETION,
+                        buzz_core::kind::KIND_NIP29_DELETE_EVENT,
+                        buzz_core::kind::KIND_FORUM_POST,
+                        buzz_core::kind::KIND_FORUM_COMMENT,
+                    ])
+                    .map(|kind| Kind::Custom(kind as u16)),
+            )
             .custom_tag(
                 SingleLetterTag::lowercase(Alphabet::H),
                 channel_id.to_string(),
@@ -522,6 +559,7 @@ impl TuiRelayClient {
                 &mention_refs,
                 false,
                 media_tags,
+                &[],
             ),
         }
         .map_err(|error| RelayClientError::Builder(error.to_string()))?;
@@ -743,6 +781,7 @@ impl TuiRelayClient {
         &self,
         pubkey: &str,
     ) -> Result<Option<UserProfile>, RelayClientError> {
+        let pubkey = normalize_pubkey(pubkey, "pubkey")?;
         let value = self
             .query_values(&[json!({
                 "kinds": [0],
@@ -872,12 +911,26 @@ impl TuiRelayClient {
         field: ProfileField,
         value: &str,
     ) -> Result<(), RelayClientError> {
-        let current = self.current_profile().await?.unwrap_or_default();
+        let events = self
+            .authoritative()
+            .query_values(&[json!({
+                "kinds": [0], "authors": [self.public_key_hex()], "limit": 1,
+            })])
+            .await?;
+        let current = events
+            .as_array()
+            .and_then(|events| events.first())
+            .and_then(|event| event.get("content"))
+            .and_then(Value::as_str)
+            .map(serde_json::from_str)
+            .transpose()?
+            .unwrap_or_else(|| json!({}));
         let event = self.build_profile_field_event(&current, field, value)?;
         self.submit_event(&event).await.map(|_| ())
     }
 
     pub async fn user_status(&self, pubkey: &str) -> Result<Option<UserStatus>, RelayClientError> {
+        let pubkey = normalize_pubkey(pubkey, "pubkey")?;
         let value = self
             .query_values(&[json!({
                 "kinds": [KIND_USER_STATUS],
@@ -994,38 +1047,33 @@ impl TuiRelayClient {
 
     fn build_profile_field_event(
         &self,
-        current: &UserProfile,
+        current: &Value,
         field: ProfileField,
         value: &str,
     ) -> Result<Event, RelayClientError> {
-        let display_name = match field {
-            ProfileField::DisplayName => value,
-            _ => current.display_name.as_str(),
+        let mut content = current.as_object().cloned().ok_or_else(|| {
+            RelayClientError::Builder("profile metadata must be an object".into())
+        })?;
+        let field = match field {
+            ProfileField::DisplayName => "display_name",
+            ProfileField::Picture => "picture",
+            ProfileField::About => "about",
+            ProfileField::Nip05 => "nip05",
+            ProfileField::Status => {
+                return Err(RelayClientError::Builder(
+                    "status is a separate event; use the status editor".into(),
+                ))
+            }
         };
-        let picture = match field {
-            ProfileField::Picture => value,
-            _ => current.picture.as_str(),
-        };
-        let about = match field {
-            ProfileField::About => value,
-            _ => current.about.as_str(),
-        };
-        let nip05 = match field {
-            ProfileField::Nip05 => value,
-            _ => current.nip05.as_str(),
-        };
-        let builder = buzz_sdk::build_profile(
-            non_empty(display_name),
-            non_empty(&current.name),
-            non_empty(picture),
-            non_empty(about),
-            non_empty(nip05),
-        )
-        .map_err(|error| RelayClientError::Builder(error.to_string()))?;
-        self.sign_event(builder)
+        content.insert(field.into(), json!(value));
+        self.sign_event(EventBuilder::new(
+            Kind::Metadata,
+            serde_json::to_string(&content)?,
+        ))
     }
 
     pub async fn presence(&self, pubkey: &str) -> Result<Option<PresenceInfo>, RelayClientError> {
+        let pubkey = normalize_pubkey(pubkey, "pubkey")?;
         let value = self
             .query_values(&[json!({
                 "kinds": [KIND_PRESENCE_SNAPSHOT],
@@ -1056,6 +1104,7 @@ impl TuiRelayClient {
     }
 
     pub async fn contact_list(&self, pubkey: &str) -> Result<Vec<Contact>, RelayClientError> {
+        let pubkey = normalize_pubkey(pubkey, "pubkey")?;
         let value = self
             .query_values(&[json!({
                 "kinds": [KIND_CONTACT_LIST],
@@ -1073,6 +1122,15 @@ impl TuiRelayClient {
     }
 
     pub async fn set_contact_list(&self, contacts: &[Contact]) -> Result<Value, RelayClientError> {
+        let contacts = contacts
+            .iter()
+            .map(|contact| {
+                Ok(Contact {
+                    pubkey: normalize_pubkey(&contact.pubkey, "contact pubkey")?,
+                    ..contact.clone()
+                })
+            })
+            .collect::<Result<Vec<_>, RelayClientError>>()?;
         let contacts = contacts
             .iter()
             .map(|contact| {
@@ -1110,6 +1168,7 @@ impl TuiRelayClient {
         pubkey: &str,
         limit: u32,
     ) -> Result<Vec<Message>, RelayClientError> {
+        let pubkey = normalize_pubkey(pubkey, "pubkey")?;
         let value = self
             .query_values(&[json!({
                 "kinds": [KIND_TEXT_NOTE],
@@ -1179,7 +1238,8 @@ impl TuiRelayClient {
         repo_id: &str,
         limit: u32,
     ) -> Result<Vec<GitIssue>, RelayClientError> {
-        parse_pubkey(repo_owner, "repo owner")?;
+        let normalized = normalize_pubkey(repo_owner, "repo owner")?;
+        let repo_owner = normalized.as_str();
         let filter = json!({
             "kinds": [KIND_GIT_ISSUE],
             "#a": [repo_coordinate(repo_owner, repo_id)],
@@ -1200,7 +1260,7 @@ impl TuiRelayClient {
         &self,
         options: &CreateIssueOptions,
     ) -> Result<Value, RelayClientError> {
-        parse_pubkey(&options.repo_owner, "repo owner")?;
+        let repo_owner = normalize_pubkey(&options.repo_owner, "repo owner")?;
         if options.repo_id.trim().is_empty() {
             return Err(RelayClientError::Builder("repo id is empty".to_string()));
         }
@@ -1209,7 +1269,7 @@ impl TuiRelayClient {
             recipients: options.recipients.clone(),
         };
         let repo = GitRepoCoord {
-            owner: options.repo_owner.clone(),
+            owner: repo_owner,
             id: options.repo_id.clone(),
         };
         let event = self.sign_event(
@@ -1225,7 +1285,8 @@ impl TuiRelayClient {
         repo_id: &str,
         limit: u32,
     ) -> Result<Vec<GitPatch>, RelayClientError> {
-        parse_pubkey(repo_owner, "repo owner")?;
+        let normalized = normalize_pubkey(repo_owner, "repo owner")?;
+        let repo_owner = normalized.as_str();
         let filter = json!({
             "kinds": [KIND_GIT_PATCH],
             "#a": [repo_coordinate(repo_owner, repo_id)],
@@ -1248,7 +1309,8 @@ impl TuiRelayClient {
         repo_id: &str,
         limit: u32,
     ) -> Result<Vec<GitPullRequest>, RelayClientError> {
-        parse_pubkey(repo_owner, "repo owner")?;
+        let normalized = normalize_pubkey(repo_owner, "repo owner")?;
+        let repo_owner = normalized.as_str();
         let coordinate = repo_coordinate(repo_owner, repo_id);
         let value = self
             .query_values(&[
@@ -1366,7 +1428,7 @@ impl TuiRelayClient {
         &self,
         options: &CreatePatchOptions,
     ) -> Result<Value, RelayClientError> {
-        parse_pubkey(&options.repo_owner, "repo owner")?;
+        let repo_owner = normalize_pubkey(&options.repo_owner, "repo owner")?;
         if options.repo_id.trim().is_empty() {
             return Err(RelayClientError::Builder("repo id is empty".to_string()));
         }
@@ -1379,7 +1441,7 @@ impl TuiRelayClient {
             ..GitPatchMeta::default()
         };
         let repo = GitRepoCoord {
-            owner: options.repo_owner.clone(),
+            owner: repo_owner,
             id: options.repo_id.clone(),
         };
         let event = self.sign_event(
@@ -1504,11 +1566,13 @@ impl TuiRelayClient {
         channel_id: &str,
         workflow_id: &str,
         yaml: &str,
+        expected_revision: &str,
     ) -> Result<Value, RelayClientError> {
+        parse_event_id(expected_revision, "workflow revision")?;
         let channel_id = parse_uuid(channel_id, "channel id")?;
         let workflow_id = parse_uuid(workflow_id, "workflow id")?;
         let event = self.sign_event(
-            buzz_sdk::build_workflow_update(channel_id, workflow_id, yaml)
+            buzz_sdk::build_workflow_update(channel_id, workflow_id, yaml, expected_revision)
                 .map_err(|error| RelayClientError::Builder(error.to_string()))?,
         )?;
         self.submit_event(&event).await
@@ -1696,7 +1760,8 @@ impl TuiRelayClient {
     }
 
     pub async fn open_dm(&self, pubkey: &str) -> Result<Value, RelayClientError> {
-        parse_pubkey(pubkey, "pubkey")?;
+        let normalized = normalize_pubkey(pubkey, "pubkey")?;
+        let pubkey = normalized.as_str();
         let dm_id = Uuid::new_v4().to_string();
         let tags = vec![parse_tag(["p", pubkey])?, parse_tag(["d", dm_id.as_str()])?];
         let event =
@@ -1736,7 +1801,8 @@ impl TuiRelayClient {
         pubkey: &str,
     ) -> Result<Value, RelayClientError> {
         let channel_id = parse_uuid(channel_id, "channel id")?;
-        parse_pubkey(pubkey, "pubkey")?;
+        let normalized = normalize_pubkey(pubkey, "pubkey")?;
+        let pubkey = normalized.as_str();
         let event = self.sign_event(
             buzz_sdk::build_dm_add_member(channel_id, pubkey)
                 .map_err(|error| RelayClientError::Builder(error.to_string()))?,
@@ -1794,6 +1860,7 @@ impl TuiRelayClient {
             Some(channel_type),
             non_empty(&options.description),
             options.ttl,
+            false,
         )
         .map_err(|error| RelayClientError::Builder(error.to_string()))?;
         let event = self.sign_event(builder)?;
@@ -1954,7 +2021,7 @@ impl TuiRelayClient {
     ) -> Result<Value, RelayClientError> {
         let channel_id = parse_uuid(channel_id, "channel id")?;
         let event = self.sign_event(
-            buzz_sdk::build_set_canvas(channel_id, content)
+            buzz_sdk::build_set_canvas(channel_id, content, None)
                 .map_err(|error| RelayClientError::Builder(error.to_string()))?,
         )?;
         self.submit_event(&event).await
@@ -2244,8 +2311,10 @@ impl TuiRelayClient {
         channel_id: &str,
         enabled: bool,
     ) -> Result<(), RelayClientError> {
-        let (mut entries, remote_created_at) =
-            self.fetch_channel_preference_blob(store_kind).await?;
+        let (mut entries, remote_created_at) = self
+            .authoritative()
+            .fetch_channel_preference_blob(store_kind)
+            .await?;
         let updated_at = monotonic_reminder_created_at(
             entries
                 .get(channel_id)
@@ -2295,7 +2364,8 @@ impl TuiRelayClient {
                 "section name cannot be empty".to_string(),
             ));
         }
-        let (mut store, remote_created_at) = self.fetch_channel_section_store().await?;
+        let (mut store, remote_created_at) =
+            self.authoritative().fetch_channel_section_store().await?;
         let next_order = store
             .sections
             .iter()
@@ -2325,7 +2395,8 @@ impl TuiRelayClient {
     ) -> Result<Value, RelayClientError> {
         parse_uuid(channel_id, "channel id")?;
         parse_uuid(section_id, "section id")?;
-        let (mut store, remote_created_at) = self.fetch_channel_section_store().await?;
+        let (mut store, remote_created_at) =
+            self.authoritative().fetch_channel_section_store().await?;
         if !store
             .sections
             .iter()
@@ -2347,7 +2418,8 @@ impl TuiRelayClient {
         channel_id: &str,
     ) -> Result<Value, RelayClientError> {
         parse_uuid(channel_id, "channel id")?;
-        let (mut store, remote_created_at) = self.fetch_channel_section_store().await?;
+        let (mut store, remote_created_at) =
+            self.authoritative().fetch_channel_section_store().await?;
         store.assignments.remove(channel_id);
         self.publish_channel_section_store(&store, remote_created_at)
             .await
@@ -2548,7 +2620,7 @@ impl TuiRelayClient {
     pub async fn set_emoji(&self, shortcode: &str, url: &str) -> Result<Value, RelayClientError> {
         let normalized = buzz_sdk::normalize_custom_emoji_shortcode(shortcode)
             .map_err(|error| RelayClientError::Builder(error.to_string()))?;
-        let mut emojis = self.fetch_own_emoji().await?;
+        let mut emojis = self.authoritative().fetch_own_emoji().await?;
         emojis.retain(|emoji| emoji.shortcode != normalized);
         emojis.push(CustomEmoji {
             shortcode: normalized,
@@ -2560,7 +2632,7 @@ impl TuiRelayClient {
     pub async fn remove_emoji(&self, shortcode: &str) -> Result<Value, RelayClientError> {
         let normalized = buzz_sdk::normalize_custom_emoji_shortcode(shortcode)
             .map_err(|error| RelayClientError::Builder(error.to_string()))?;
-        let mut emojis = self.fetch_own_emoji().await?;
+        let mut emojis = self.authoritative().fetch_own_emoji().await?;
         let before = emojis.len();
         emojis.retain(|emoji| emoji.shortcode != normalized);
         if emojis.len() == before {
@@ -2599,7 +2671,7 @@ impl TuiRelayClient {
         let final_set = if replace {
             incoming
         } else {
-            let mut existing = self.fetch_own_emoji().await?;
+            let mut existing = self.authoritative().fetch_own_emoji().await?;
             let existing_shortcodes = existing
                 .iter()
                 .map(|emoji| emoji.shortcode.clone())
@@ -2741,7 +2813,10 @@ impl TuiRelayClient {
         }
 
         let agent = self.public_key();
-        let (head, body) = self.fetch_memory_head(&agent, &owner, &slug).await?;
+        let (head, body) = self
+            .authoritative()
+            .fetch_memory_head(&agent, &owner, &slug)
+            .await?;
         let current = match body {
             Some(Body::Memory {
                 value: Some(value), ..
@@ -3126,6 +3201,7 @@ impl TuiRelayClient {
 
     async fn resolve_event_channel_id(&self, event_id: &str) -> Result<Uuid, RelayClientError> {
         let value = self
+            .authoritative()
             .query_values(&[Self::event_id_filter(event_id)])
             .await?
             .as_array()
@@ -3152,6 +3228,7 @@ impl TuiRelayClient {
         };
         let parent = parse_event_id(parent_id, "reply id")?;
         let value = self
+            .authoritative()
             .query_values(&[Self::event_id_filter(parent_id)])
             .await?
             .as_array()
@@ -3172,7 +3249,16 @@ impl TuiRelayClient {
     ) -> Result<Value, RelayClientError> {
         let channel_id = parse_uuid(channel_id, "channel id")?;
         let event = self.sign_event(
-            buzz_sdk::build_update_channel(channel_id, name, description, visibility, None)
+            buzz_sdk::build_update_channel(
+                channel_id,
+                name,
+                description,
+                visibility,
+                None,
+                None,
+                None,
+                None,
+            )
                 .map_err(|error| RelayClientError::Builder(error.to_string()))?,
         )?;
         self.submit_event(&event).await
@@ -3294,7 +3380,10 @@ impl TuiRelayClient {
         body: Body,
     ) -> Result<(), RelayClientError> {
         let agent = self.public_key();
-        let (head, _) = self.fetch_memory_head(&agent, owner, slug).await?;
+        let (head, _) = self
+            .authoritative()
+            .fetch_memory_head(&agent, owner, slug)
+            .await?;
         let created_at = engram::monotonic_created_at(
             Timestamp::now().as_secs(),
             head.map(|event| event.created_at.as_secs()),
@@ -3329,6 +3418,7 @@ impl TuiRelayClient {
         emoji: &str,
     ) -> Result<String, RelayClientError> {
         let value = self
+            .authoritative()
             .query_values(&[json!({
                 "kinds": [KIND_REACTION],
                 "#e": [event_id],
@@ -4505,6 +4595,11 @@ fn workflow_webhook_secret(response: &Value) -> Option<String> {
 
 fn parse_workflow_event(event: &Value) -> Workflow {
     Workflow {
+        event_id: event
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         workflow_id: d_tag(event).unwrap_or_default(),
         content: event
             .get("content")
@@ -4844,42 +4939,21 @@ fn merge_read_state_contexts(merged: &mut BTreeMap<String, u64>, incoming: BTree
 }
 
 fn find_root_from_tags(tags: Option<&Value>) -> Option<EventId> {
-    let mut root = None;
-    let mut reply = None;
-    for tag in tags?.as_array()? {
-        let parts = tag.as_array()?;
-        if parts.first().and_then(Value::as_str) != Some("e") {
-            continue;
-        }
-        let id = parts.get(1).and_then(Value::as_str)?;
-        let id = EventId::from_hex(id).ok()?;
-        match parts.get(3).and_then(Value::as_str) {
-            Some("root") => root = Some(id),
-            Some("reply") => reply = Some(id),
-            _ => {}
-        }
-    }
-    root.or(reply)
+    let parts: Vec<Vec<&str>> = tags?
+        .as_array()?
+        .iter()
+        .filter_map(|tag| tag.as_array()?.iter().map(Value::as_str).collect())
+        .collect();
+    let (root, _) =
+        buzz_core::nip10::parse_thread_markers_from_parts(parts.iter().map(Vec::as_slice))
+            .resolve()?;
+    EventId::from_hex(&root).ok()
 }
 
 fn find_root_from_event_tags<'a>(tags: impl IntoIterator<Item = &'a Tag>) -> Option<String> {
-    let mut root = None;
-    let mut reply = None;
-    for tag in tags {
-        let parts = tag.as_slice();
-        if parts.first().map(String::as_str) != Some("e") {
-            continue;
-        }
-        let Some(id) = parts.get(1) else {
-            continue;
-        };
-        match parts.get(3).map(String::as_str) {
-            Some("root") => root = Some(id.clone()),
-            Some("reply") => reply = Some(id.clone()),
-            _ => {}
-        }
-    }
-    root.or(reply)
+    buzz_core::nip10::parse_thread_markers_from_parts(tags.into_iter().map(Tag::as_slice))
+        .resolve()
+        .map(|(root, _)| root)
 }
 
 fn non_empty(value: &str) -> Option<&str> {
@@ -4903,21 +4977,13 @@ fn parse_event_id(value: &str, field: &str) -> Result<EventId, RelayClientError>
 }
 
 fn parse_pubkey(value: &str, field: &str) -> Result<PublicKey, RelayClientError> {
-    PublicKey::from_hex(value)
-        .map_err(|error| RelayClientError::Builder(format!("{field}: {error}")))
+    let value = value.trim().strip_prefix("nostr:").unwrap_or(value.trim());
+    PublicKey::parse(value).map_err(|error| RelayClientError::Builder(format!("{field}: {error}")))
 }
 
-fn normalize_pubkey(value: &str, field: &str) -> Result<String, RelayClientError> {
-    let trimmed = value.trim().to_ascii_lowercase();
-    if trimmed.starts_with("npub1") {
-        PublicKey::from_bech32(&trimmed)
-            .map(|pubkey| pubkey.to_hex())
-            .map_err(|error| RelayClientError::Builder(format!("{field}: {error}")))
-    } else {
-        PublicKey::from_hex(&trimmed)
-            .map(|pubkey| pubkey.to_hex())
-            .map_err(|error| RelayClientError::Builder(format!("{field}: {error}")))
-    }
+/// Normalize supported public-key input to the hex form used in relay tags and filters.
+pub fn normalize_pubkey(value: &str, field: &str) -> Result<String, RelayClientError> {
+    parse_pubkey(value, field).map(|pubkey| pubkey.to_hex())
 }
 
 fn normalize_relay_member_role(role: &str) -> Result<&str, RelayClientError> {
@@ -4993,1265 +5059,4 @@ fn build_imeta_tag(file: &UploadedFile) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const WINDOW_CHANNEL: &str = "9ba26a41-91b9-4c57-83a9-08afd46330d2";
-
-    #[test]
-    fn local_relay_submission_errors_are_not_builder_errors() {
-        let error = relay_submission_error(
-            "delivery is unknown: relay returned HTTP 503: no available server".to_string(),
-        );
-
-        assert!(matches!(&error, RelayClientError::RelaySubmission(_)));
-        assert_eq!(
-            error.to_string(),
-            "relay submission failed: delivery is unknown: relay returned HTTP 503: no available server"
-        );
-    }
-
-    fn window_response(bounds_d: &str, bounds_content: &str) -> Value {
-        json!([
-            {
-                "id": "root-1",
-                "kind": 9,
-                "pubkey": "author-1",
-                "content": "top level",
-                "created_at": 100,
-                "tags": [["h", WINDOW_CHANNEL]],
-            },
-            {
-                "kind": 39005,
-                "pubkey": "relay",
-                "created_at": 101,
-                "content": "{\"reply_count\":2,\"descendant_count\":3,\"last_reply_at\":100}",
-                "tags": [["e", "root-1"], ["d", "root-1"], ["h", WINDOW_CHANNEL]],
-            },
-            {
-                "kind": 39006,
-                "pubkey": "relay",
-                "created_at": 101,
-                "content": bounds_content,
-                "tags": [["d", bounds_d], ["h", WINDOW_CHANNEL]],
-            },
-        ])
-    }
-
-    #[test]
-    fn parses_channel_window_rows_summaries_and_bounds() {
-        let value = window_response(
-            &format!("{WINDOW_CHANNEL}:head"),
-            "{\"has_more\":true,\"next_cursor\":{\"created_at\":90,\"id\":\"older-id\"}}",
-        );
-
-        let page = parse_channel_window_response(&value, WINDOW_CHANNEL, None);
-
-        assert!(page.valid);
-        assert_eq!(page.messages.len(), 1);
-        assert_eq!(page.messages[0].id, "root-1");
-        let summary = page.summaries.get("root-1").expect("summary for root");
-        assert_eq!(summary.reply_count, 2);
-        assert_eq!(summary.descendant_count, 3);
-        assert!(page.has_more);
-        assert_eq!(
-            page.next_cursor,
-            Some(WindowCursor {
-                created_at: 90,
-                id: "older-id".to_string(),
-            })
-        );
-    }
-
-    #[test]
-    fn channel_window_without_valid_bounds_is_downgrade_signal() {
-        // Wrong d-tag (doesn't echo the request cursor) → structural failure.
-        let value = window_response(
-            "some-other-channel:head",
-            "{\"has_more\":false,\"next_cursor\":null}",
-        );
-        let page = parse_channel_window_response(&value, WINDOW_CHANNEL, None);
-        assert!(!page.valid);
-
-        // Inconsistent has_more/next_cursor → structural failure.
-        let value = window_response(
-            &format!("{WINDOW_CHANNEL}:head"),
-            "{\"has_more\":true,\"next_cursor\":null}",
-        );
-        let page = parse_channel_window_response(&value, WINDOW_CHANNEL, None);
-        assert!(!page.valid);
-    }
-
-    #[test]
-    fn channel_window_continuation_bounds_echo_composite_cursor() {
-        let cursor = WindowCursor {
-            created_at: 90,
-            id: "older-id".to_string(),
-        };
-        let value = window_response(
-            &format!("{WINDOW_CHANNEL}:90:older-id"),
-            "{\"has_more\":false,\"next_cursor\":null}",
-        );
-
-        let page = parse_channel_window_response(&value, WINDOW_CHANNEL, Some(&cursor));
-
-        assert!(page.valid);
-        assert!(!page.has_more);
-        assert_eq!(page.next_cursor, None);
-    }
-
-    #[test]
-    fn channel_window_filter_uses_composite_cursor_and_extensions() {
-        let cursor = WindowCursor {
-            created_at: 90,
-            id: "older-id".to_string(),
-        };
-        let filter = TuiRelayClient::channel_window_filter(WINDOW_CHANNEL, 50, Some(&cursor));
-        assert_eq!(filter["top_level"], json!(true));
-        assert_eq!(filter["include_summaries"], json!(true));
-        assert_eq!(filter["until"], json!(90));
-        assert_eq!(filter["before_id"], json!("older-id"));
-        assert_eq!(filter["#h"], json!([WINDOW_CHANNEL]));
-
-        let head = TuiRelayClient::channel_window_filter(WINDOW_CHANNEL, 50, None);
-        assert!(head.get("until").is_none());
-        assert!(head.get("before_id").is_none());
-    }
-
-    fn client() -> TuiRelayClient {
-        let keys = Keys::generate();
-        let owner = Keys::generate();
-        let auth_tag =
-            buzz_sdk::nip_oa::compute_auth_tag(&owner, &keys.public_key(), "kind=9").unwrap();
-        TuiRelayClient::new(
-            "http://localhost:3000",
-            &keys.secret_key().to_bech32().unwrap(),
-            Some(auth_tag),
-        )
-        .unwrap()
-    }
-
-    fn agent_profile_event(content: &str) -> Event {
-        client()
-            .sign_event(EventBuilder::new(
-                Kind::Custom(KIND_AGENT_PROFILE as u16),
-                content,
-            ))
-            .unwrap()
-    }
-
-    fn managed_agent_event(d_tag: &str, content: &str) -> Event {
-        client()
-            .sign_event(
-                EventBuilder::new(Kind::Custom(KIND_MANAGED_AGENT as u16), content)
-                    .tags([Tag::parse(["d", d_tag]).unwrap()]),
-            )
-            .unwrap()
-    }
-
-    fn reminder_content() -> ReminderContent {
-        ReminderContent {
-            target: Some(ReminderTarget {
-                event_id: "event-1".to_string(),
-                channel_id: "channel-1".to_string(),
-                preview: "hello".to_string(),
-                author_pubkey: "author-1".to_string(),
-            }),
-            note: Some("note".to_string()),
-            status: ReminderStatus::Pending,
-        }
-    }
-
-    fn reminder(id: &str, not_before: Option<u64>, status: ReminderStatus) -> Reminder {
-        let mut content = reminder_content();
-        content.status = status;
-        Reminder {
-            id: id.to_string(),
-            not_before,
-            content,
-            created_at: 10,
-            event_id: format!("event-{id}"),
-        }
-    }
-
-    #[test]
-    fn parses_nip11_max_message_length() {
-        let info: RelayInformation =
-            serde_json::from_str(r#"{"name":"relay","limitation":{"max_message_length":1048576}}"#)
-                .unwrap();
-
-        assert_eq!(info.limitation.max_message_length, Some(1_048_576));
-    }
-
-    #[test]
-    fn missing_nip11_message_limit_allows_publish_size() {
-        assert!(validate_event_size_against_limit(10_000, None).is_ok());
-    }
-
-    #[test]
-    fn oversized_event_is_rejected_locally() {
-        let error = validate_event_size_against_limit(101, Some(100)).unwrap_err();
-
-        assert!(matches!(
-            error,
-            RelayClientError::EventTooLarge {
-                actual: 101,
-                max: 100
-            }
-        ));
-    }
-
-    #[test]
-    fn history_page_filters_clamp_limit_and_include_until() {
-        let channel_filter =
-            TuiRelayClient::channel_history_page_filter("channel-1", 5000, Some(42));
-        assert_eq!(channel_filter["limit"], json!(2000));
-        assert_eq!(channel_filter["until"], json!(42));
-        let kinds = channel_filter["kinds"].as_array().unwrap();
-        assert!(kinds.contains(&json!(buzz_core::kind::KIND_FORUM_POST)));
-        assert!(kinds.contains(&json!(buzz_core::kind::KIND_FORUM_COMMENT)));
-        assert!(!kinds.contains(&json!(KIND_STREAM_MESSAGE_EDIT)));
-        assert_eq!(
-            TuiRelayClient::thread_page_filter("channel-1", "event-1", 0, Some(7))["limit"],
-            json!(500)
-        );
-    }
-
-    #[test]
-    fn relay_agents_filter_queries_agent_profile_and_nip_ap_managed_agents() {
-        assert_eq!(
-            TuiRelayClient::relay_agents_filter(900),
-            json!({
-                "kinds": [KIND_AGENT_PROFILE, KIND_MANAGED_AGENT],
-                "limit": 500,
-            })
-        );
-    }
-
-    #[test]
-    fn parse_relay_agent_event_overwrites_forged_pubkey_with_author() {
-        let event = agent_profile_event(r#"{"pubkey":"forged","name":"agent-1"}"#);
-        let agent = parse_relay_agent_event(&event).unwrap();
-
-        assert_eq!(agent.pubkey, event.pubkey.to_hex());
-        assert_eq!(agent.name, "agent-1");
-    }
-
-    #[test]
-    fn parse_relay_agent_event_defaults_sparse_invalid_content() {
-        let event = agent_profile_event("not-json");
-        let agent = parse_relay_agent_event(&event).unwrap();
-
-        assert_eq!(agent.pubkey, event.pubkey.to_hex());
-        assert_eq!(agent.name, event.pubkey.to_hex()[..8]);
-        assert_eq!(agent.agent_type, "agent");
-        assert_eq!(agent.status, "offline");
-        assert!(agent.channels.is_empty());
-        assert!(agent.channel_ids.is_empty());
-        assert!(agent.capabilities.is_empty());
-    }
-
-    #[test]
-    fn relay_agent_presence_uses_snapshot_subject_and_defaults_missing_to_offline() {
-        let mut agents = vec![
-            RelayAgentInfo {
-                pubkey: "agent-online".to_string(),
-                status: "offline".to_string(),
-                ..RelayAgentInfo::default()
-            },
-            RelayAgentInfo {
-                pubkey: "agent-missing".to_string(),
-                status: "online".to_string(),
-                ..RelayAgentInfo::default()
-            },
-        ];
-        let events = json!([
-            {
-                "pubkey": "relay-signing-key",
-                "content": "online",
-                "created_at": 42,
-                "tags": [["p", "agent-online"]],
-            },
-        ]);
-
-        apply_presence_to_relay_agents(&mut agents, &events);
-
-        assert_eq!(agents[0].status, "online");
-        assert_eq!(agents[1].status, "offline");
-    }
-
-    #[test]
-    fn relay_agent_presence_keeps_latest_valid_snapshot() {
-        let mut agents = vec![RelayAgentInfo {
-            pubkey: "agent".to_string(),
-            status: "offline".to_string(),
-            ..RelayAgentInfo::default()
-        }];
-        let events = json!([
-            {
-                "pubkey": "agent",
-                "content": "online",
-                "created_at": 10,
-                "tags": [],
-            },
-            {
-                "pubkey": "agent",
-                "content": "away",
-                "created_at": 20,
-                "tags": [],
-            },
-            {
-                "pubkey": "agent",
-                "content": "busy",
-                "created_at": 30,
-                "tags": [],
-            },
-        ]);
-
-        apply_presence_to_relay_agents(&mut agents, &events);
-
-        assert_eq!(agents[0].status, "away");
-    }
-
-    #[test]
-    fn beekeeper_health_overlays_relay_agent_without_granting_controls() {
-        let agent_pubkey = "a".repeat(64);
-        let keys = Keys::generate();
-        let mut agents = vec![RelayAgentInfo {
-            pubkey: agent_pubkey.clone(),
-            managed_by: Some("beekeeper".to_string()),
-            management_mode: Some("external".to_string()),
-            manager_pubkey: Some(keys.public_key().to_hex()),
-            owner_pubkey: Some(keys.public_key().to_hex()),
-            status: "online".to_string(),
-            ..RelayAgentInfo::default()
-        }];
-        let event = EventBuilder::new(Kind::Custom(KIND_STREAM_MESSAGE as u16), "crash loop")
-            .tags([
-                Tag::parse(["t", "beekeeper-health"]).unwrap(),
-                Tag::parse(["managed_by", "beekeeper"]).unwrap(),
-                Tag::parse(["agent_pubkey", agent_pubkey.as_str()]).unwrap(),
-                Tag::parse(["status", "restarting"]).unwrap(),
-                Tag::parse(["restarts", "4"]).unwrap(),
-            ])
-            .custom_created_at(Timestamp::from(42))
-            .sign_with_keys(&keys)
-            .unwrap();
-        let forged = EventBuilder::new(Kind::Custom(KIND_STREAM_MESSAGE as u16), "all good")
-            .tags([
-                Tag::parse(["t", "beekeeper-health"]).unwrap(),
-                Tag::parse(["managed_by", "beekeeper"]).unwrap(),
-                Tag::parse(["agent_pubkey", agent_pubkey.as_str()]).unwrap(),
-                Tag::parse(["status", "healthy"]).unwrap(),
-            ])
-            .custom_created_at(Timestamp::from(43))
-            .sign_with_keys(&Keys::generate())
-            .unwrap();
-
-        apply_beekeeper_health_to_relay_agents(&mut agents, &json!([event, forged]));
-
-        assert_eq!(agents[0].health_status.as_deref(), Some("restarting"));
-        assert_eq!(agents[0].health_detail.as_deref(), Some("crash loop"));
-        assert_eq!(agents[0].health_restarts, Some(4));
-        assert_eq!(agents[0].health_updated_at, Some(42));
-        assert_eq!(agents[0].management_mode.as_deref(), Some("external"));
-    }
-
-    #[test]
-    fn relay_agent_parser_preserves_external_management_metadata() {
-        let event = agent_profile_event(
-            r#"{"name":"Reviewer","agent_type":"codex-acp","managed_by":"beekeeper","management_mode":"external","manager_pubkey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
-        );
-        let agent = parse_relay_agent_event(&event).unwrap();
-
-        assert_eq!(agent.agent_type, "codex-acp");
-        assert_eq!(agent.managed_by.as_deref(), Some("beekeeper"));
-        assert_eq!(agent.management_mode.as_deref(), Some("external"));
-        assert_eq!(
-            agent.manager_pubkey.as_deref(),
-            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-        );
-    }
-
-    #[test]
-    fn relay_agent_parser_verifies_embedded_owner_attestation() {
-        let owner = Keys::generate();
-        let agent_keys = Keys::generate();
-        let encoded =
-            buzz_sdk::nip_oa::compute_auth_tag(&owner, &agent_keys.public_key(), "").unwrap();
-        let auth_tag: Tag = serde_json::from_str(&encoded).unwrap();
-        let event = EventBuilder::new(
-            Kind::Custom(KIND_AGENT_PROFILE as u16),
-            r#"{"name":"Reviewer","managed_by":"beekeeper","management_mode":"external"}"#,
-        )
-        .tags([auth_tag])
-        .sign_with_keys(&agent_keys)
-        .unwrap();
-
-        let agent = parse_relay_agent_event(&event).unwrap();
-
-        assert_eq!(
-            agent.owner_pubkey.as_deref(),
-            Some(owner.public_key().to_hex().as_str())
-        );
-    }
-
-    #[test]
-    fn parse_relay_agent_event_preserves_public_respond_to_mode() {
-        let event = agent_profile_event(
-            r#"{"name":"Scout","respond_to":"nobody","respond_to_allowlist":[]}"#,
-        );
-        let agent = parse_relay_agent_event(&event).unwrap();
-
-        assert_eq!(agent.respond_to.as_deref(), Some("nobody"));
-        assert!(agent.respond_to_allowlist.is_empty());
-    }
-
-    #[test]
-    fn parse_relay_agent_event_accepts_nip_ap_managed_agent_projection() {
-        let d_tag = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let event = managed_agent_event(
-            d_tag,
-            r#"{"name":"Scout","respond_to":"allowlist","respond_to_allowlist":["bbbb"]}"#,
-        );
-        let agent = parse_relay_agent_event(&event).unwrap();
-        let owner_pubkey = event.pubkey.to_hex();
-
-        assert_eq!(agent.pubkey, d_tag);
-        assert_eq!(agent.owner_pubkey.as_deref(), Some(owner_pubkey.as_str()));
-        assert_eq!(agent.name, "Scout");
-        assert_eq!(agent.agent_type, "managed-agent");
-        assert_eq!(agent.respond_to.as_deref(), Some("allowlist"));
-        assert_eq!(agent.respond_to_allowlist, vec!["bbbb"]);
-    }
-
-    #[test]
-    fn parse_relay_agent_event_rejects_malformed_nip_ap_projection_without_d_tag() {
-        let event = client()
-            .sign_event(EventBuilder::new(
-                Kind::Custom(KIND_MANAGED_AGENT as u16),
-                r#"{"name":"Scout"}"#,
-            ))
-            .unwrap();
-
-        assert!(parse_relay_agent_event(&event).is_none());
-    }
-
-    #[test]
-    fn parse_not_before_accepts_ascii_seconds_only() {
-        assert_eq!(parse_not_before("0"), Some(0));
-        assert_eq!(parse_not_before("42"), Some(42));
-        assert_eq!(parse_not_before(""), None);
-        assert_eq!(parse_not_before("042"), None);
-        assert_eq!(parse_not_before("42s"), None);
-    }
-
-    #[test]
-    fn parse_reminder_content_accepts_target_and_note_only_reminders() {
-        let target = r#"{"status":"pending","target":{"eventId":"e","channelId":"c","preview":"p","authorPubkey":"a"}}"#;
-        assert_eq!(
-            parse_reminder_content(target)
-                .and_then(|content| content.target)
-                .map(|target| target.event_id),
-            Some("e".to_string())
-        );
-
-        let note = r#"{"status":"pending","note":"standalone"}"#;
-        assert_eq!(
-            parse_reminder_content(note).and_then(|content| content.note),
-            Some("standalone".to_string())
-        );
-    }
-
-    #[test]
-    fn parse_reminder_content_rejects_malformed_plaintext() {
-        assert!(parse_reminder_content("not json").is_none());
-        assert!(parse_reminder_content(r#"{"status":"waiting","note":"x"}"#).is_none());
-        assert!(parse_reminder_content(r#"{"status":"pending"}"#).is_none());
-        assert!(parse_reminder_content(r#"{"status":"pending","note":1}"#).is_none());
-    }
-
-    #[test]
-    fn group_reminders_buckets_pending_and_hides_terminal_states() {
-        let now = 86_400 * 10 + 12 * 60 * 60;
-        let groups = group_reminders(
-            &[
-                reminder("over", Some(now - 1), ReminderStatus::Pending),
-                reminder("today", Some(now + 60), ReminderStatus::Pending),
-                reminder("upcoming", Some(now + 86_400), ReminderStatus::Pending),
-                reminder("done", Some(now - 1), ReminderStatus::Done),
-                reminder("cancelled", Some(now - 1), ReminderStatus::Cancelled),
-                reminder("missing", None, ReminderStatus::Pending),
-            ],
-            now,
-        );
-        assert_eq!(
-            groups
-                .iter()
-                .map(|group| (
-                    group.label,
-                    group
-                        .reminders
-                        .iter()
-                        .map(|reminder| reminder.id.as_str())
-                        .collect::<Vec<_>>()
-                ))
-                .collect::<Vec<_>>(),
-            vec![
-                ("Overdue", vec!["over"]),
-                ("Today", vec!["today"]),
-                ("Upcoming", vec!["upcoming"]),
-            ]
-        );
-        assert_eq!(
-            count_due_reminders(
-                &[
-                    reminder("over", Some(now - 1), ReminderStatus::Pending),
-                    reminder("future", Some(now + 1), ReminderStatus::Pending),
-                ],
-                now,
-            ),
-            1
-        );
-    }
-
-    #[test]
-    fn reminder_event_construction_uses_kind_tags_and_encrypted_content() {
-        let client = client();
-        let event = client
-            .build_reminder_event(
-                "reminder-id",
-                reminder_content(),
-                Some(123),
-                None,
-                Some(100),
-            )
-            .expect("build reminder");
-
-        assert_eq!(event.kind.as_u16(), KIND_EVENT_REMINDER as u16);
-        assert_eq!(
-            find_tag_value(event.tags.iter(), "d").as_deref(),
-            Some("reminder-id")
-        );
-        assert_eq!(
-            find_tag_value(event.tags.iter(), "not_before").as_deref(),
-            Some("123")
-        );
-        assert!(find_tag_value(event.tags.iter(), "expiration").is_none());
-        let plaintext = nip44::decrypt(
-            client.keys.secret_key(),
-            &client.keys.public_key(),
-            event.content.as_str(),
-        )
-        .expect("decrypt reminder");
-        assert_eq!(
-            parse_reminder_content(&plaintext).map(|content| content.status),
-            Some(ReminderStatus::Pending)
-        );
-    }
-
-    #[test]
-    fn terminal_reminder_event_omits_not_before_and_adds_expiration() {
-        let client = client();
-        let mut content = reminder_content();
-        content.status = ReminderStatus::Done;
-        let event = client
-            .build_reminder_event("same-d", content, None, Some(999), Some(501))
-            .expect("build terminal reminder");
-
-        assert_eq!(event.created_at.as_secs(), 501);
-        assert_eq!(
-            find_tag_value(event.tags.iter(), "d").as_deref(),
-            Some("same-d")
-        );
-        assert!(find_tag_value(event.tags.iter(), "not_before").is_none());
-        assert_eq!(
-            find_tag_value(event.tags.iter(), "expiration").as_deref(),
-            Some("999")
-        );
-    }
-
-    #[test]
-    fn snooze_reminder_event_reuses_d_and_updates_not_before() {
-        let client = client();
-        let event = client
-            .build_reminder_event(
-                "stable-d",
-                reminder_content(),
-                Some(777),
-                None,
-                Some(monotonic_reminder_created_at(500)),
-            )
-            .expect("build snooze reminder");
-
-        assert!(event.created_at.as_secs() > 500);
-        assert_eq!(
-            find_tag_value(event.tags.iter(), "d").as_deref(),
-            Some("stable-d")
-        );
-        assert_eq!(
-            find_tag_value(event.tags.iter(), "not_before").as_deref(),
-            Some("777")
-        );
-        assert!(find_tag_value(event.tags.iter(), "expiration").is_none());
-    }
-
-    #[test]
-    fn relay_http_to_ws_url_accepts_http_inputs() {
-        assert_eq!(
-            relay_http_to_ws_url("https://relay.example/"),
-            "wss://relay.example"
-        );
-        assert_eq!(
-            relay_http_to_ws_url("http://localhost:3000"),
-            "ws://127.0.0.1:3000"
-        );
-    }
-
-    #[test]
-    fn delivery_reconciliation_never_retries_moderation_side_effects() {
-        let keys = Keys::generate();
-        let ordinary = EventBuilder::new(Kind::TextNote, "hello")
-            .sign_with_keys(&keys)
-            .unwrap();
-        let moderation = EventBuilder::new(Kind::Custom(KIND_REPORT as u16), "")
-            .sign_with_keys(&keys)
-            .unwrap();
-        let admin = EventBuilder::new(Kind::Custom(RELAY_ADMIN_REMOVE_MEMBER as u16), "")
-            .sign_with_keys(&keys)
-            .unwrap();
-
-        assert!(delivery_reconciliation_safe(&ordinary));
-        assert!(!delivery_reconciliation_safe(&moderation));
-        assert!(!delivery_reconciliation_safe(&admin));
-    }
-
-    #[test]
-    fn channel_message_filter_scopes_to_channel_and_message_kinds() {
-        let channel_id = Uuid::parse_str("9ba26a41-91b9-4c57-83a9-08afd46330d2").unwrap();
-        let filter = TuiRelayClient::channel_messages_filter(channel_id, Some(42));
-        let value = serde_json::to_value(filter).unwrap();
-
-        assert_eq!(
-            value.get("#h").and_then(Value::as_array).cloned(),
-            Some(vec![json!(channel_id.to_string())])
-        );
-        assert_eq!(value.get("since").and_then(Value::as_u64), Some(42));
-        assert_eq!(
-            value.get("kinds").and_then(Value::as_array).cloned(),
-            Some(vec![
-                json!(buzz_core::kind::KIND_DELETION),
-                json!(KIND_REACTION),
-                json!(KIND_STREAM_MESSAGE),
-                json!(buzz_core::kind::KIND_NIP29_DELETE_EVENT),
-                json!(KIND_STREAM_MESSAGE_V2),
-                json!(KIND_STREAM_MESSAGE_EDIT),
-                json!(buzz_core::kind::KIND_STREAM_MESSAGE_DIFF),
-                json!(KIND_SYSTEM_MESSAGE),
-                json!(buzz_core::kind::KIND_FORUM_POST),
-                json!(buzz_core::kind::KIND_FORUM_COMMENT),
-                json!(KIND_HUDDLE_STARTED),
-            ])
-        );
-    }
-
-    #[test]
-    fn unread_filter_starts_after_read_frontier_and_counts_timeline_rows() {
-        let filter =
-            TuiRelayClient::channel_unread_filter("9ba26a41-91b9-4c57-83a9-08afd46330d2", 42);
-
-        assert_eq!(
-            filter["#h"],
-            json!(["9ba26a41-91b9-4c57-83a9-08afd46330d2"])
-        );
-        assert_eq!(filter["since"], 43);
-        assert_eq!(filter["limit"], 100);
-        assert_eq!(
-            filter["kinds"],
-            json!([
-                KIND_STREAM_MESSAGE,
-                KIND_STREAM_MESSAGE_V2,
-                buzz_core::kind::KIND_STREAM_MESSAGE_DIFF,
-                buzz_core::kind::KIND_FORUM_POST,
-                buzz_core::kind::KIND_FORUM_COMMENT,
-            ])
-        );
-    }
-
-    #[test]
-    fn unread_message_respects_message_and_thread_read_frontiers() {
-        let root_id = "11".repeat(32);
-        let reply_id = "22".repeat(32);
-        let reply = TuiMessageView {
-            id: reply_id.clone(),
-            created_at: 50,
-            channel_id: WINDOW_CHANNEL.to_string(),
-            thread_root_id: Some(root_id.clone()),
-            ..TuiMessageView::default()
-        };
-
-        assert!(message_is_unread(
-            &reply,
-            42,
-            &BTreeMap::new(),
-            "current-user"
-        ));
-
-        let mut frontiers = BTreeMap::new();
-        frontiers.insert(thread_context_key(&root_id), 50);
-        assert!(!message_is_unread(&reply, 42, &frontiers, "current-user"));
-
-        frontiers.clear();
-        frontiers.insert(msg_context_key(&reply_id), 50);
-        assert!(!message_is_unread(&reply, 42, &frontiers, "current-user"));
-
-        let huddle = TuiMessageView {
-            kind: u64::from(KIND_HUDDLE_STARTED),
-            created_at: 51,
-            ..TuiMessageView::default()
-        };
-        assert!(!message_is_unread(
-            &huddle,
-            42,
-            &BTreeMap::new(),
-            "current-user"
-        ));
-    }
-
-    #[test]
-    fn unread_message_ignores_current_users_events() {
-        let message = TuiMessageView {
-            pubkey: "CURRENT-USER".to_string(),
-            created_at: 50,
-            ..TuiMessageView::default()
-        };
-
-        assert!(!message_is_unread(
-            &message,
-            42,
-            &BTreeMap::new(),
-            "current-user"
-        ));
-    }
-
-    #[test]
-    fn build_message_event_uses_sdk_builder_and_tui_signer() {
-        let client = client();
-        let channel_id = Uuid::parse_str("9ba26a41-91b9-4c57-83a9-08afd46330d2").unwrap();
-        let event = client
-            .build_message_event(
-                channel_id,
-                ChannelMessageSurface::Stream,
-                "hello from tui",
-                &[],
-                None,
-                &[],
-            )
-            .unwrap();
-
-        assert_eq!(event.kind, Kind::Custom(KIND_STREAM_MESSAGE as u16));
-        assert_eq!(event.content, "hello from tui");
-        assert_eq!(event.pubkey, client.keys.public_key());
-        assert!(event
-            .tags
-            .iter()
-            .any(
-                |tag| tag.as_slice().first().map(String::as_str) == Some("h")
-                    && tag.as_slice().get(1) == Some(&channel_id.to_string())
-            ));
-        assert!(event
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice().first().map(String::as_str) == Some("auth")));
-    }
-
-    #[test]
-    fn build_message_event_tags_nip27_pubkey_mentions() {
-        let client = client();
-        let channel_id = Uuid::parse_str("9ba26a41-91b9-4c57-83a9-08afd46330d2").unwrap();
-        let pubkey = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
-        let event = client
-            .build_message_event(
-                channel_id,
-                ChannelMessageSurface::Stream,
-                "hello nostr:npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg",
-                &[],
-                None,
-                &[],
-            )
-            .unwrap();
-
-        assert!(event.tags.iter().any(|tag| {
-            let parts = tag.as_slice();
-            parts.first().map(String::as_str) == Some("p") && parts.get(1) == Some(&pubkey.into())
-        }));
-    }
-
-    #[test]
-    fn build_message_event_tags_sidecar_mentions_without_changing_content() {
-        let client = client();
-        let channel_id = Uuid::parse_str("9ba26a41-91b9-4c57-83a9-08afd46330d2").unwrap();
-        let pubkey = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
-        let event = client
-            .build_message_event(
-                channel_id,
-                ChannelMessageSurface::Stream,
-                "hello @Helper",
-                &[pubkey.to_string()],
-                None,
-                &[],
-            )
-            .unwrap();
-
-        assert_eq!(event.content, "hello @Helper");
-        assert!(event.tags.iter().any(|tag| {
-            let parts = tag.as_slice();
-            parts.first().map(String::as_str) == Some("p") && parts.get(1) == Some(&pubkey.into())
-        }));
-    }
-
-    #[test]
-    fn build_message_event_ignores_nip27_mentions_inside_code() {
-        let client = client();
-        let channel_id = Uuid::parse_str("9ba26a41-91b9-4c57-83a9-08afd46330d2").unwrap();
-        let event = client
-            .build_message_event(
-                channel_id,
-                ChannelMessageSurface::Stream,
-                "`nostr:npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg`",
-                &[],
-                None,
-                &[],
-            )
-            .unwrap();
-
-        assert!(!event
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice().first().map(String::as_str) == Some("p")));
-    }
-
-    #[test]
-    fn normalize_message_event_projects_raw_event_to_tui_view() {
-        let client = client();
-        let channel_id = Uuid::parse_str("9ba26a41-91b9-4c57-83a9-08afd46330d2").unwrap();
-        let event = client
-            .build_message_event(
-                channel_id,
-                ChannelMessageSurface::Stream,
-                "normalized",
-                &[],
-                None,
-                &[],
-            )
-            .unwrap();
-
-        let message = TuiRelayClient::normalize_message_event(&event);
-
-        assert_eq!(message.id, event.id.to_hex());
-        assert_eq!(message.pubkey, event.pubkey.to_hex());
-        assert_eq!(message.kind, KIND_STREAM_MESSAGE as u64);
-        assert_eq!(message.content, "normalized");
-        assert_eq!(message.created_at, event.created_at.as_secs());
-        assert_eq!(message.channel_id, channel_id.to_string());
-        assert_eq!(message.thread_root_id, None);
-    }
-
-    #[test]
-    fn build_message_event_uses_forum_kinds_for_posts_and_comments() {
-        let client = client();
-        let channel_id = Uuid::parse_str("9ba26a41-91b9-4c57-83a9-08afd46330d2").unwrap();
-        let post = client
-            .build_message_event(
-                channel_id,
-                ChannelMessageSurface::Forum,
-                "forum post",
-                &[],
-                None,
-                &[],
-            )
-            .unwrap();
-        let comment = client
-            .build_message_event(
-                channel_id,
-                ChannelMessageSurface::Forum,
-                "forum comment",
-                &[],
-                Some((post.id, post.id)),
-                &[],
-            )
-            .unwrap();
-
-        assert_eq!(
-            post.kind,
-            Kind::Custom(buzz_core::kind::KIND_FORUM_POST as u16)
-        );
-        assert_eq!(
-            comment.kind,
-            Kind::Custom(buzz_core::kind::KIND_FORUM_COMMENT as u16)
-        );
-        assert!(comment.tags.iter().any(|tag| {
-            let parts = tag.as_slice();
-            parts.first().map(String::as_str) == Some("e")
-                && parts.get(1) == Some(&post.id.to_hex())
-                && parts.get(3).map(String::as_str) == Some("reply")
-        }));
-    }
-
-    #[test]
-    fn normalize_message_value_projects_thread_root() {
-        let value = json!({
-            "id": "reply",
-            "pubkey": "author",
-            "kind": KIND_STREAM_MESSAGE,
-            "content": "reply",
-            "created_at": 42,
-            "tags": [
-                ["h", "9ba26a41-91b9-4c57-83a9-08afd46330d2"],
-                ["e", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", "root"],
-                ["e", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "reply"]
-            ]
-        });
-
-        let message = TuiRelayClient::normalize_message_value(&value).expect("message");
-
-        assert_eq!(message.channel_id, "9ba26a41-91b9-4c57-83a9-08afd46330d2");
-        assert_eq!(
-            message.thread_root_id.as_deref(),
-            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-        );
-    }
-
-    #[test]
-    fn build_read_state_event_encrypts_niprs_payload() {
-        let client = client();
-        let client_id = "11111111111111111111111111111111";
-        let slot_id = "22222222222222222222222222222222";
-        let event = client
-            .build_read_state_event(
-                client_id,
-                slot_id,
-                BTreeMap::from([("channel-1".to_string(), 42)]),
-                Some(100),
-            )
-            .unwrap();
-
-        assert_eq!(event.kind, Kind::Custom(KIND_READ_STATE as u16));
-        assert_eq!(event.created_at.as_secs(), 100);
-        assert!(event
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice() == ["d".to_string(), format!("read-state:{slot_id}")]));
-        assert!(event
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice() == ["t", "read-state"]));
-
-        let plaintext = nip44::decrypt(
-            client.keys.secret_key(),
-            &client.keys.public_key(),
-            &event.content,
-        )
-        .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&plaintext).unwrap(),
-            json!({
-                "v": 1,
-                "client_id": client_id,
-                "contexts": {
-                    "channel-1": 42
-                }
-            })
-        );
-    }
-
-    #[test]
-    fn read_state_slots_merge_by_max_frontier() {
-        let mut merged =
-            BTreeMap::from([("channel-a".to_string(), 10), ("channel-b".to_string(), 30)]);
-        merge_read_state_contexts(
-            &mut merged,
-            BTreeMap::from([
-                ("channel-a".to_string(), 20),
-                ("channel-b".to_string(), 15),
-                ("channel-c".to_string(), 40),
-            ]),
-        );
-        assert_eq!(merged["channel-a"], 20);
-        assert_eq!(merged["channel-b"], 30);
-        assert_eq!(merged["channel-c"], 40);
-    }
-
-    #[test]
-    fn channel_preferences_are_encrypted_and_preserve_all_entries() {
-        let client = client();
-        let entries = BTreeMap::from([
-            (
-                "channel-a".to_string(),
-                ChannelPreferenceEntry {
-                    enabled: true,
-                    updated_at: 10,
-                },
-            ),
-            (
-                "channel-b".to_string(),
-                ChannelPreferenceEntry {
-                    enabled: false,
-                    updated_at: 20,
-                },
-            ),
-        ]);
-        let event = client
-            .build_channel_preference_event(ChannelPreferenceStoreKind::Stars, entries, Some(100))
-            .unwrap();
-        assert!(serde_json::from_str::<Value>(&event.content).is_err());
-        let plaintext = nip44::decrypt(
-            client.keys.secret_key(),
-            &client.keys.public_key(),
-            &event.content,
-        )
-        .unwrap();
-        let payload: Value = serde_json::from_str(&plaintext).unwrap();
-        assert_eq!(payload["channels"]["channel-a"]["starred"], true);
-        assert_eq!(payload["channels"]["channel-b"]["starred"], false);
-    }
-
-    #[test]
-    fn channel_sections_are_encrypted_to_self() {
-        let client = client();
-        let store = ChannelSectionStore {
-            version: 1,
-            sections: vec![ChannelSectionRecord {
-                id: "section-a".to_string(),
-                name: "Important".to_string(),
-                order: 0,
-            }],
-            assignments: BTreeMap::from([("channel-a".to_string(), "section-a".to_string())]),
-        };
-        let event = client.build_channel_section_event(&store, 100).unwrap();
-        let plaintext = nip44::decrypt(
-            client.keys.secret_key(),
-            &client.keys.public_key(),
-            &event.content,
-        )
-        .unwrap();
-        assert_eq!(
-            serde_json::from_str::<ChannelSectionStore>(&plaintext).unwrap(),
-            store
-        );
-    }
-
-    #[test]
-    fn structural_aux_applies_latest_authorized_edit_and_deletion() {
-        let mut messages = vec![
-            TuiMessageView {
-                id: "keep".to_string(),
-                pubkey: "alice".to_string(),
-                content: "original".to_string(),
-                ..TuiMessageView::default()
-            },
-            TuiMessageView {
-                id: "remove".to_string(),
-                pubkey: "bob".to_string(),
-                ..TuiMessageView::default()
-            },
-        ];
-        let events = vec![
-            json!({"id":"edit-old","pubkey":"alice","kind":KIND_STREAM_MESSAGE_EDIT,"content":"old","created_at":10,"tags":[["e","keep"]]}),
-            json!({"id":"edit-new","pubkey":"alice","kind":KIND_STREAM_MESSAGE_EDIT,"content":"new","created_at":20,"tags":[["e","keep"]]}),
-            json!({"id":"forged","pubkey":"mallory","kind":KIND_STREAM_MESSAGE_EDIT,"content":"forged","created_at":30,"tags":[["e","keep"]]}),
-            json!({"id":"delete","pubkey":"bob","kind":buzz_core::kind::KIND_DELETION,"created_at":40,"tags":[["e","remove"]]}),
-        ];
-        apply_structural_aux_events(&mut messages, &events);
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].content, "new");
-        assert_eq!(messages[0].edit_event_id.as_deref(), Some("edit-new"));
-    }
-
-    #[test]
-    fn dm_metadata_is_classified_as_direct_message() {
-        let channel = parse_channel_metadata_event(&json!({
-            "pubkey": "owner",
-            "created_at": 10,
-            "tags": [
-                ["d", WINDOW_CHANNEL],
-                ["name", "DM"],
-                ["t", "dm"],
-                ["private"],
-                ["p", "alice"],
-                ["p", "bob"]
-            ]
-        }))
-        .unwrap();
-        assert_eq!(channel.kind, ConversationKind::DirectMessage);
-        assert_eq!(channel.channel_type, "dm");
-        assert_eq!(channel.participant_pubkeys, vec!["alice", "bob"]);
-    }
-
-    #[test]
-    fn profile_field_update_preserves_legacy_name() {
-        let client = client();
-        let current = UserProfile {
-            display_name: "Alice".to_string(),
-            name: "alice-legacy".to_string(),
-            about: "old".to_string(),
-            ..UserProfile::default()
-        };
-        let event = client
-            .build_profile_field_event(&current, ProfileField::About, "new")
-            .unwrap();
-        let content: Value = serde_json::from_str(&event.content).unwrap();
-        assert_eq!(content["name"], "alice-legacy");
-        assert_eq!(content["about"], "new");
-    }
-
-    #[test]
-    fn user_status_event_uses_general_d_tag_and_optional_emoji() {
-        let event = client()
-            .build_user_status_event("  heads down  ", "  🚧  ")
-            .unwrap();
-
-        assert_eq!(event.kind, Kind::Custom(KIND_USER_STATUS as u16));
-        assert_eq!(event.content, "heads down");
-        assert!(event
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice() == ["d", "general"]));
-        assert!(event
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice() == ["emoji", "🚧"]));
-
-        let cleared = client().build_user_status_event("", "").unwrap();
-        assert_eq!(cleared.content, "");
-        assert!(!cleared
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice().first().map(String::as_str) == Some("emoji")));
-    }
-
-    #[test]
-    fn pull_request_review_event_targets_current_commit() {
-        let owner = "a".repeat(64);
-        let author = "b".repeat(64);
-        let pull_request = GitPullRequest {
-            id: "c".repeat(64),
-            repo_owner: owner.clone(),
-            repo_id: "buzz".to_string(),
-            author: author.clone(),
-            commit: "d".repeat(40),
-            ..GitPullRequest::default()
-        };
-
-        let event = client()
-            .build_pull_request_review_event(&pull_request, true)
-            .unwrap();
-
-        assert_eq!(event.kind, Kind::TextNote);
-        assert_eq!(event.content, "Approved these changes");
-        assert!(event
-            .tags
-            .iter()
-            .any(|tag| { tag.as_slice() == ["e", pull_request.id.as_str(), "", "root"] }));
-        assert!(event
-            .tags
-            .iter()
-            .any(|tag| { tag.as_slice() == ["a", repo_coordinate(&owner, "buzz").as_str()] }));
-        assert!(event
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice() == ["p", owner.as_str()]));
-        assert!(event
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice() == ["p", author.as_str()]));
-        assert!(event
-            .tags
-            .iter()
-            .any(|tag| tag.as_slice() == ["t", "approval"]));
-        assert!(event
-            .tags
-            .iter()
-            .any(|tag| { tag.as_slice() == ["c", pull_request.commit.as_str()] }));
-    }
-
-    #[tokio::test]
-    async fn tui_refuses_to_publish_merged_status_without_a_git_merge() {
-        let error = client()
-            .set_pull_request_status(&GitPullRequest::default(), GitStatus::AppliedOrResolved)
-            .await
-            .unwrap_err();
-
-        assert!(
-            matches!(error, RelayClientError::Builder(message) if message.contains("actual git merge"))
-        );
-    }
-
-    #[test]
-    fn pull_request_parser_trusts_lifecycle_and_current_commit_reviews() {
-        let owner = "a".repeat(64);
-        let author = "b".repeat(64);
-        let reviewer = "c".repeat(64);
-        let requested = "d".repeat(64);
-        let outsider = "e".repeat(64);
-        let root_id = "f".repeat(64);
-        let root = json!({
-            "id": root_id,
-            "kind": KIND_GIT_PULL_REQUEST,
-            "pubkey": author,
-            "content": "Body",
-            "created_at": 10,
-            "tags": [
-                ["a", repo_coordinate(&owner, "buzz")],
-                ["p", reviewer],
-                ["subject", "Safer PR parsing"],
-                ["c", "old-commit"],
-                ["clone", "https://example.test/buzz.git"],
-                ["branch-name", "feature"]
-            ]
-        });
-        let events = vec![
-            root.clone(),
-            json!({"id":"update-trusted","kind":KIND_GIT_PR_UPDATE,"pubkey":author,"created_at":20,"tags":[["E",root_id],["c","new-commit"],["clone","https://example.test/new.git"]]}),
-            json!({"id":"update-forged","kind":KIND_GIT_PR_UPDATE,"pubkey":outsider,"created_at":99,"tags":[["E",root_id],["c","evil-commit"]]}),
-            json!({"id":"request","kind":KIND_TEXT_NOTE,"pubkey":owner,"created_at":21,"tags":[["e",root_id],["p",requested],["t","review-request"]]}),
-            json!({"id":"stale","kind":KIND_TEXT_NOTE,"pubkey":reviewer,"created_at":22,"tags":[["e",root_id],["t","approval"],["c","old-commit"]]}),
-            json!({"id":"changes","kind":KIND_TEXT_NOTE,"pubkey":reviewer,"created_at":23,"tags":[["e",root_id],["t","changes-requested"],["c","new-commit"]]}),
-            json!({"id":"approval","kind":KIND_TEXT_NOTE,"pubkey":reviewer,"created_at":24,"tags":[["e",root_id],["t","approval"],["c","new-commit"]]}),
-            json!({"id":"requested-approval","kind":KIND_TEXT_NOTE,"pubkey":requested,"created_at":25,"tags":[["e",root_id],["t","approval"],["c","new-commit"]]}),
-            json!({"id":"forged-review","kind":KIND_TEXT_NOTE,"pubkey":outsider,"created_at":100,"tags":[["e",root_id],["t","changes-requested"],["c","new-commit"]]}),
-            json!({"id":"forged-status","kind":KIND_GIT_STATUS_MERGED,"pubkey":outsider,"created_at":100,"tags":[["e",root_id]]}),
-            json!({"id":"closed","kind":KIND_GIT_STATUS_CLOSED,"pubkey":owner,"created_at":30,"tags":[["e",root_id]]}),
-        ];
-
-        let pull_request = parse_pull_request(&root, &events, &owner, "buzz");
-
-        assert_eq!(pull_request.title, "Safer PR parsing");
-        assert_eq!(pull_request.commit, "new-commit");
-        assert_eq!(pull_request.clone_urls, ["https://example.test/new.git"]);
-        assert_eq!(pull_request.status, "closed");
-        assert_eq!(pull_request.status_created_at, Some(30));
-        assert_eq!(pull_request.approval_count, 2);
-        assert_eq!(pull_request.change_request_count, 0);
-        assert_eq!(pull_request.review_created_at, Some(25));
-        assert_eq!(pull_request.updated_at, 30);
-    }
-
-    #[test]
-    fn workflow_secret_is_extracted_only_from_structured_response_message() {
-        assert_eq!(
-            workflow_webhook_secret(&json!({
-                "message": "response:{\"webhook_secret\":\"one-time-secret\"}"
-            })),
-            Some("one-time-secret".to_string())
-        );
-        assert_eq!(
-            workflow_webhook_secret(&json!({"message": "accepted"})),
-            None
-        );
-        assert_eq!(
-            workflow_webhook_secret(&json!({"message": "response:not-json"})),
-            None
-        );
-    }
-}
+mod tests;

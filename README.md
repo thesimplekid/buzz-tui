@@ -197,6 +197,15 @@ separate lifecycle is preferred.
 Performance methodology and reproducible results are in
 [LOCAL_RELAY_BASELINE.md](LOCAL_RELAY_BASELINE.md).
 
+## Compatibility
+
+Transport, pairing, protocol types, event builders, and bundled agent tools use
+one revision of the `thesimplekid/buzz` fork, rebased onto the reviewed upstream
+main. The exact revision is recorded in `Cargo.toml` and `flake.lock`. Upstream
+does not yet contain the shared transport and pairing crates. See
+[the compatibility review](REVIEW.md) for the comparison, changes, feature
+decisions, and validation limits.
+
 ## Controls
 
 - `Ctrl-P` / `:`: open the command palette. This is the primary way to discover
@@ -237,7 +246,7 @@ Performance methodology and reproducible results are in
 - `n`: create a channel. Use `Tab` to move through name, type, visibility,
   expiry, and description; `F2` cycles stream/forum, `F3` cycles open/private,
   `F4` cycles permanent/7 days/1 day/1 hour, and `Enter` creates it.
-- `m`: open a direct message. Type a 64-character pubkey and press `Enter`.
+- `m`: open a direct message. Type a hex pubkey or npub and press `Enter`.
 - `v`: load the selected channel canvas. Press `Enter` while viewing to edit;
   press `Enter` while editing to save.
 - `w`: load workflows for the active channel. Use `Up` / `Down` to select a
@@ -321,7 +330,13 @@ Performance methodology and reproducible results are in
   `pubkey` or `pubkey role`.
 - `x`: when the sidebar is focused on a channel, remove a member by pubkey.
 - `z` / `Z`: when the sidebar is focused on a channel, archive or unarchive it.
-- `c`: focus the composer.
+- `c`: focus the composer. Typing is broadcast at most once every three seconds
+  per channel/thread, without blocking input.
+- Bracketed paste inserts text without triggering shortcuts or sending messages.
+  Multiline composer text and workflow YAML retain their line breaks.
+- Failed sends recover the original text and mentions into the original
+  channel/thread draft, preserving any newer text. Review the draft before
+  retrying when the relay reports an unknown delivery outcome.
 - Composer text is remembered per workspace, channel, and thread, persists
   across restarts in the workspace store, and shows a `draft` marker in the
   sidebar (`drafts:N` when a conversation has more than one). With that

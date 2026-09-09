@@ -183,6 +183,7 @@ impl AgentRefreshRuntime {
     }
 
     pub fn stop(&mut self) {
+        self.generation = self.generation.saturating_add(1);
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -315,6 +316,8 @@ impl RefreshRuntime {
     }
 
     pub fn stop(&mut self) {
+        self.primary_generation = self.primary_generation.saturating_add(1);
+        self.hydrate_generation = self.hydrate_generation.saturating_add(1);
         if let Some(task) = self.primary_task.take() {
             task.abort();
         }

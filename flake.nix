@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     buzz-src = {
-      url = "github:thesimplekid/buzz/151317f568c9ffef63886db7051ad5966bffcd59";
+      url = "github:thesimplekid/buzz/bca067d8cf5c84236d70ee386442879256afba2a";
       flake = false;
     };
   };
@@ -13,7 +13,7 @@
     let
       cargoManifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
       version = cargoManifest.package.version;
-      buzzRev = cargoManifest.dependencies.buzz-client.rev;
+      buzzRev = cargoManifest.dependencies.buzz-core.rev;
       systems = [
         "aarch64-darwin"
         "aarch64-linux"

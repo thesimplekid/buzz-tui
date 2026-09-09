@@ -12,6 +12,33 @@ pub struct DraftEntry {
 }
 
 impl App {
+    /// Recover a rejected send without discarding text composed while it was in flight.
+    pub fn recover_failed_draft(&mut self, draft: DraftEntry) -> bool {
+        self.save_active_channel_draft();
+        let content = self.channel_drafts.entry(draft.key.clone()).or_default();
+        if content.is_empty() {
+            *content = draft.content;
+        } else if *content != draft.content {
+            content.insert_str(0, &format!("{}\n\n", draft.content));
+        }
+        let mentions = self
+            .channel_draft_mentions
+            .entry(draft.key.clone())
+            .or_default();
+        for (name, pubkey) in draft.mention_pubkeys_by_name {
+            mentions.entry(name).or_insert(pubkey);
+        }
+        self.drafts_dirty = true;
+        if self
+            .active_channel()
+            .is_some_and(|channel| self.draft_key(&channel.id) == draft.key)
+        {
+            self.restore_active_channel_draft();
+        }
+        self.flush_drafts();
+        !self.drafts_dirty
+    }
+
     /// Drafts belonging to the active workspace, in stable key order.
     pub fn workspace_drafts(&self) -> Vec<DraftEntry> {
         let prefix = format!("{}::", self.active_workspace_id());
@@ -96,8 +123,10 @@ impl App {
         }
         self.workspace_config.drafts = self.channel_drafts.clone();
         self.workspace_config.draft_mentions = self.channel_draft_mentions.clone();
-        self.save_workspace_config("drafts");
-        self.drafts_dirty = false;
+        match self.workspace_config.save(&self.workspace_store_path) {
+            Ok(()) => self.drafts_dirty = false,
+            Err(error) => self.status = format!("drafts: {error}"),
+        }
     }
 
     /// Open the selected draft's channel (and thread) with the draft restored
@@ -214,6 +243,44 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::super::tests::test_app;
+
+    #[test]
+    fn failed_send_preserves_newer_text_and_original_workspace() {
+        let mut app = test_app();
+        let key = format!("{}::channel::root", app.workspace_config.active_id);
+        app.channel_drafts.insert(key.clone(), "new text".into());
+        app.workspace_config.active_id = "other-workspace".into();
+        assert!(app.recover_failed_draft(super::DraftEntry {
+            key: key.clone(),
+            channel_id: "channel".into(),
+            thread_root: Some("root".into()),
+            content: "failed text".into(),
+            mention_pubkeys_by_name: [("alice".into(), "a".repeat(64))].into(),
+        }));
+        assert_eq!(app.channel_drafts[&key], "failed text\n\nnew text");
+        assert!(app.workspace_drafts().is_empty());
+        let saved: crate::workspace::WorkspaceConfig =
+            serde_json::from_slice(&std::fs::read(&app.workspace_store_path).unwrap()).unwrap();
+        assert_eq!(saved.drafts[&key], "failed text\n\nnew text");
+        assert_eq!(saved.draft_mentions[&key]["alice"], "a".repeat(64));
+    }
+
+    #[test]
+    fn failed_draft_write_remains_dirty_until_a_successful_retry() {
+        let mut app = test_app();
+        let path = app.workspace_store_path.clone();
+        app.workspace_store_path = path.join("not-a-directory");
+        std::fs::write(&path, b"previous data").unwrap();
+        app.channel_drafts
+            .insert("workspace::channel::channel".into(), "draft".into());
+        app.drafts_dirty = true;
+        app.flush_drafts();
+        assert!(app.drafts_dirty);
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous data");
+        app.workspace_store_path = path;
+        app.flush_drafts();
+        assert!(!app.drafts_dirty);
+    }
 
     #[test]
     fn workspace_drafts_parse_channel_and_thread_keys() {

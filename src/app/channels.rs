@@ -10,7 +10,7 @@ impl App {
         self.workspace_config.active_id.as_str()
     }
 
-    fn draft_key(&self, channel_id: &str) -> String {
+    pub(super) fn draft_key(&self, channel_id: &str) -> String {
         let thread = self.thread_root.as_deref().unwrap_or("channel");
         format!("{}::{channel_id}::{thread}", self.active_workspace_id())
     }

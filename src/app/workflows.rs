@@ -115,6 +115,7 @@ impl App {
             Ok(_) => {
                 self.workflow_inputs.clear();
                 self.workflow_edit_id = None;
+                self.workflow_edit_revision.clear();
                 self.focus = Focus::Workflows;
                 self.refresh_selected_workflow_runs().await;
                 self.status = format!("Triggered workflow {}", short_id(&workflow_id));
@@ -130,6 +131,7 @@ impl App {
         self.workflow_channel_id = channel.id;
         self.workflow_edit_existing = false;
         self.workflow_edit_id = None;
+        self.workflow_edit_revision.clear();
         self.workflow_yaml = BASIC_WORKFLOW_TEMPLATE.to_string();
         self.workflow_yaml_cursor = self.workflow_yaml.len();
         self.focus = Focus::WorkflowEdit;
@@ -141,6 +143,7 @@ impl App {
             self.status = "No workflow selected".to_string();
             return;
         };
+        self.workflow_edit_revision = workflow.event_id.clone();
         self.workflow_edit_existing = true;
         self.workflow_edit_id = Some(workflow.workflow_id.clone());
         self.workflow_yaml = workflow.content;
@@ -425,6 +428,7 @@ impl App {
     pub(super) fn clear_workflow_editor(&mut self) {
         self.workflow_edit_existing = false;
         self.workflow_edit_id = None;
+        self.workflow_edit_revision.clear();
         self.workflow_yaml.clear();
         self.workflow_yaml_cursor = 0;
     }
@@ -512,4 +516,24 @@ fn cursor_at_column(text: &str, line_start: usize, line_end: usize, column: usiz
         .nth(column)
         .map(|(offset, _)| line_start + offset)
         .unwrap_or(line_end)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn workflow_editor_keeps_the_revision_that_was_loaded() {
+        let mut app = crate::app::tests::test_app();
+        app.workflows.push(crate::client::Workflow {
+            workflow_id: uuid::Uuid::new_v4().to_string(),
+            event_id: "a".repeat(64),
+            content: "original yaml".into(),
+            ..Default::default()
+        });
+        app.focus_edit_workflow();
+        app.workflows[0].event_id = "b".repeat(64);
+        assert_eq!(app.workflow_edit_revision, "a".repeat(64));
+        assert_eq!(app.workflow_yaml, "original yaml");
+        app.clear_workflow_editor();
+        assert!(app.workflow_edit_revision.is_empty());
+    }
 }

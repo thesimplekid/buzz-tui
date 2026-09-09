@@ -64,8 +64,20 @@ pub async fn run(
         if !event::poll(Duration::from_millis(150))? {
             continue;
         }
-        let Event::Key(key) = event::read()? else {
-            continue;
+        let key = match event::read()? {
+            Event::Key(key) if key.kind != event::KeyEventKind::Release => key,
+            Event::Paste(text)
+                if matches!(
+                    onboarding.step,
+                    Step::Relay | Step::Import | Step::Authorization | Step::Recovery
+                ) =>
+            {
+                onboarding
+                    .input
+                    .extend(text.chars().filter(|ch| !ch.is_control()));
+                continue;
+            }
+            _ => continue,
         };
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             anyhow::bail!("onboarding cancelled");
