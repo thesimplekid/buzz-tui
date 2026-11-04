@@ -548,6 +548,36 @@ fn media_card(url: &str) -> Line<'static> {
     ])
 }
 
+/// Extract the URLs of media attachments (`![label](url)` markdown links)
+/// from a message body, in order of appearance.
+pub fn message_media_urls(content: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut cursor = 0;
+    while let Some(offset) = content[cursor..].find("![") {
+        let start = cursor + offset;
+        let rest = &content[start + 2..];
+        let Some(label_end) = rest.find("](") else {
+            cursor = start + 2;
+            continue;
+        };
+        let label = &rest[..label_end];
+        let after = &rest[label_end + 2..];
+        let Some(close) = after.find(')') else {
+            cursor = start + 2 + label_end + 2;
+            continue;
+        };
+        let url = &after[..close];
+        if !label.is_empty()
+            && (url.starts_with("https://") || url.starts_with("http://"))
+            && !url.chars().any(char::is_whitespace)
+        {
+            urls.push(url.to_string());
+        }
+        cursor = start + 2 + label_end + 2 + close + 1;
+    }
+    urls
+}
+
 fn media_kind(url: &str) -> &'static str {
     let lower = url.to_lowercase();
     let path = lower.split(['?', '#']).next().unwrap_or(&lower);
@@ -690,6 +720,39 @@ mod tests {
         let body = "intro\n```rust\nlet x = 1;\n```\noutro";
         // 1 intro + open fence + 1 code + close fence + 1 outro = 5
         assert_eq!(render_message_body(body).len(), 5);
+    }
+
+    #[test]
+    fn extracts_media_urls_from_message_bodies() {
+        assert_eq!(
+            message_media_urls("plain text, no media"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            message_media_urls("look\n![image](https://relay.example/media/aa.png)"),
+            vec!["https://relay.example/media/aa.png".to_string()]
+        );
+        assert_eq!(
+            message_media_urls(
+                "![video](https://relay.example/media/aa.mp4) and ![image](https://relay.example/media/bb.webp)"
+            ),
+            vec![
+                "https://relay.example/media/aa.mp4".to_string(),
+                "https://relay.example/media/bb.webp".to_string(),
+            ]
+        );
+        // Non-media links, empty labels and non-http URLs are ignored.
+        assert_eq!(
+            message_media_urls(
+                "[link](https://relay.example) ![label]() ![](https://x/y.png) ![a](ftp://x/y.png)"
+            ),
+            Vec::<String>::new()
+        );
+        // An unterminated link does not loop or panic.
+        assert_eq!(
+            message_media_urls("![image](https://relay.example/media/aa.png"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

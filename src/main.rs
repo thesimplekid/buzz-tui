@@ -599,6 +599,7 @@ async fn run_app(
     let (agent_refresh_tx, mut agent_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
     let (read_state_tx, mut read_state_rx) = tokio::sync::mpsc::unbounded_channel();
     let (send_tx, mut send_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (media_tx, mut media_rx) = tokio::sync::mpsc::unbounded_channel::<MediaDownloadResult>();
     let (palette_tx, mut palette_rx) =
         tokio::sync::mpsc::unbounded_channel::<PaletteSearchResult>();
     let (pairing_tx, mut pairing_rx) = tokio::sync::mpsc::unbounded_channel::<PairingEvent>();
@@ -792,6 +793,22 @@ async fn run_app(
         }
         for result in drain_channel(&mut send_rx) {
             apply_message_send_result(app, result, &mut refresh);
+        }
+        for result in drain_channel(&mut media_rx) {
+            app.status = media_download_status(&result);
+        }
+        if let Some(pending) = app.take_pending_media_download() {
+            match app.cli.private_key().and_then(|private_key| {
+                TuiRelayClient::new(
+                    app.cli.relay_url().to_string(),
+                    &private_key,
+                    app.cli.auth_tag(),
+                )
+                .ok()
+            }) {
+                Some(client) => spawn_media_download(client, pending, media_tx.clone()),
+                None => app.status = "media download requires an active identity".to_string(),
+            }
         }
         for result in drain_channel(&mut palette_rx) {
             if app.focus == Focus::CommandPalette
@@ -1194,6 +1211,135 @@ fn spawn_message_send(
             .map_err(|error| error.to_string());
         let _ = tx.send(MessageSendResult { pending, result });
     });
+}
+
+/// Result of a background media download, reported through the status line.
+struct MediaDownloadResult {
+    message_id: String,
+    saved: Vec<String>,
+    failures: Vec<String>,
+}
+
+fn spawn_media_download(
+    client: TuiRelayClient,
+    pending: app::PendingMediaDownload,
+    tx: tokio::sync::mpsc::UnboundedSender<MediaDownloadResult>,
+) {
+    tokio::spawn(async move {
+        let mut saved = Vec::new();
+        let mut failures = Vec::new();
+        for (index, url) in pending.urls.iter().enumerate() {
+            let label = url.rsplit('/').next().unwrap_or(url.as_str());
+            match client.download_media(url).await {
+                Ok(media) => {
+                    let name = media_filename(url, media.mime_type.as_deref(), index);
+                    match write_media_file(&name, &media.bytes) {
+                        Ok(path) => saved.push(path),
+                        Err(error) => failures.push(format!("{label}: {error}")),
+                    }
+                }
+                Err(error) => failures.push(format!("{label}: {error}")),
+            }
+        }
+        let _ = tx.send(MediaDownloadResult {
+            message_id: pending.message_id,
+            saved,
+            failures,
+        });
+    });
+}
+
+/// Derive a safe file name for a downloaded media URL. Only the final path
+/// segment is used, restricted to a conservative character set so the result
+/// can never escape the current directory.
+fn media_filename(url: &str, mime_type: Option<&str>, index: usize) -> String {
+    let segment = url
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("");
+    let sanitized: String = segment
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    let mut name = if sanitized.trim_matches('.').is_empty() {
+        format!("buzz-media-{index}")
+    } else {
+        sanitized
+    };
+    if !name.contains('.') {
+        let extension = mime_type.and_then(mime_extension).unwrap_or("bin");
+        name.push('.');
+        name.push_str(extension);
+    }
+    name
+}
+
+fn mime_extension(mime_type: &str) -> Option<&'static str> {
+    Some(match mime_type.split(';').next()?.trim() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/avif" => "avif",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "audio/mpeg" => "mp3",
+        "audio/ogg" => "ogg",
+        "audio/wav" => "wav",
+        _ => return None,
+    })
+}
+
+/// Write downloaded bytes next to the TUI's working directory, never
+/// overwriting an existing file.
+fn write_media_file(name: &str, bytes: &[u8]) -> Result<String, String> {
+    write_media_file_in(std::path::Path::new("."), name, bytes)
+}
+
+fn write_media_file_in(base: &std::path::Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+    let mut path = base.join(name);
+    if path.exists() {
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "buzz-media".to_string());
+        let extension = path
+            .extension()
+            .map(|extension| extension.to_string_lossy().into_owned());
+        let mut counter = 1;
+        loop {
+            let candidate = match &extension {
+                Some(extension) => format!("{stem}-{counter}.{extension}"),
+                None => format!("{stem}-{counter}"),
+            };
+            path = base.join(candidate);
+            if !path.exists() {
+                break;
+            }
+            counter += 1;
+        }
+    }
+    std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn media_download_status(result: &MediaDownloadResult) -> String {
+    let id = result.message_id.get(..8).unwrap_or(&result.message_id);
+    let mut parts = Vec::new();
+    if !result.saved.is_empty() {
+        parts.push(format!("saved {}", result.saved.join(", ")));
+    }
+    if !result.failures.is_empty() {
+        parts.push(format!("failed {}", result.failures.join("; ")));
+    }
+    if parts.is_empty() {
+        return "media download finished with nothing to save".to_string();
+    }
+    format!("media {}: {}", id, parts.join(" · "))
 }
 
 fn spawn_palette_search(
@@ -1700,6 +1846,9 @@ async fn handle_key(
         KeyCode::Char('y') if is_message_detail_focus(app.focus) => {
             app.copy_selected_message_to_clipboard();
         }
+        KeyCode::Char('S') if is_message_detail_focus(app.focus) => {
+            app.queue_selected_message_media_download();
+        }
         KeyCode::Char('c') if !text_input => {
             app.focus_composer();
         }
@@ -2172,6 +2321,49 @@ fn is_message_detail_focus(focus: Focus) -> bool {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn media_filenames_come_from_the_url_path() {
+        assert_eq!(
+            media_filename("https://relay.example/media/aa11.png", None, 0),
+            "aa11.png"
+        );
+        assert_eq!(
+            media_filename("https://relay.example/media/aa11.png?x=1", None, 0),
+            "aa11.png"
+        );
+        // No usable path segment: fall back to an indexed name, with the
+        // extension derived from the MIME type when possible.
+        assert_eq!(
+            media_filename("https://relay.example/", None, 2),
+            "buzz-media-2.bin"
+        );
+        assert_eq!(
+            media_filename("https://relay.example/", Some("image/png"), 2),
+            "buzz-media-2.png"
+        );
+        // Path traversal characters never survive sanitization.
+        assert_eq!(
+            media_filename("https://relay.example/../../etc/passwd", None, 0),
+            "passwd.bin"
+        );
+    }
+
+    #[test]
+    fn media_writes_never_overwrite_existing_files() {
+        let dir = std::env::temp_dir().join(format!("buzz-tui-media-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = write_media_file_in(&dir, "media.png", b"one").unwrap();
+        let second = write_media_file_in(&dir, "media.png", b"two").unwrap();
+        assert_eq!(first, dir.join("media.png").to_string_lossy().into_owned());
+        assert_eq!(
+            second,
+            dir.join("media-1.png").to_string_lossy().into_owned()
+        );
+        assert_eq!(std::fs::read(dir.join("media.png")).unwrap(), b"one");
+        assert_eq!(std::fs::read(dir.join("media-1.png")).unwrap(), b"two");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn live_deletions_require_authorship_or_relay_moderation() {

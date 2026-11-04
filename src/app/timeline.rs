@@ -1,6 +1,6 @@
 use super::{
-    clamp_index, collapse_thread_replies, short_id, App, ChannelScope, Focus, ThreadContext,
-    TimelineMode,
+    clamp_index, collapse_thread_replies, short_id, App, ChannelScope, Focus, PendingMediaDownload,
+    ThreadContext, TimelineMode,
 };
 use crate::client::app_data::thread_context_key;
 use crate::client::{Channel, Message, TuiMessageView};
@@ -543,6 +543,29 @@ impl App {
                 self.status = format!("copy message: {error}");
             }
         }
+    }
+
+    /// Queue a download of the selected message's media attachments. The
+    /// main loop picks this up and runs it off the render loop.
+    pub fn queue_selected_message_media_download(&mut self) {
+        let Some(message) = self.selected_timeline_message() else {
+            self.status = "No message selected".to_string();
+            return;
+        };
+        let urls = crate::render::message_media_urls(&message.content);
+        if urls.is_empty() {
+            self.status = "Selected message has no media".to_string();
+            return;
+        }
+        self.pending_media_download = Some(PendingMediaDownload {
+            message_id: message.id.clone(),
+            urls,
+        });
+        self.status = "Downloading message media…".to_string();
+    }
+
+    pub fn take_pending_media_download(&mut self) -> Option<PendingMediaDownload> {
+        self.pending_media_download.take()
     }
 
     pub fn reset_message_detail_scroll(&mut self) {

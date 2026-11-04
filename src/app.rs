@@ -55,6 +55,13 @@ pub use confirm::{ConfirmAction, ConfirmState};
 pub use navigation::NavigationEntry;
 pub use pairing::{PairingRequest, PairingUi, PairingUiStep};
 
+/// A media download queued from the UI, executed off the render loop.
+#[derive(Clone, Debug)]
+pub struct PendingMediaDownload {
+    pub message_id: String,
+    pub urls: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingMessageSend {
     pub client: TuiRelayClient,
@@ -679,6 +686,8 @@ pub struct App {
     pub identity_candidate: Option<String>,
     pub pairing: Option<PairingUi>,
     pending_pairing_request: Option<PairingRequest>,
+    /// Media download requested from the UI, executed by the main loop.
+    pending_media_download: Option<PendingMediaDownload>,
     pub selected_agent: usize,
     pub relay_agents: Vec<RelayAgentInfo>,
     relay_agents_refresh_requested: bool,
@@ -958,6 +967,7 @@ impl App {
             identity_candidate: None,
             pairing: None,
             pending_pairing_request: None,
+            pending_media_download: None,
             selected_agent: 0,
             relay_agents: Vec::new(),
             relay_agents_refresh_requested: layout.agent_panel_visible,

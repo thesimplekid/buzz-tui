@@ -3524,6 +3524,17 @@ impl TuiRelayClient {
         })
     }
 
+    /// Download a media blob that was previously uploaded to this relay.
+    ///
+    /// `url` must be a same-relay `/media/` URL (as embedded in message
+    /// bodies by the composer); the relay rejects anything else.
+    pub async fn download_media(
+        &self,
+        url: &str,
+    ) -> Result<buzz_client::DownloadedMedia, RelayClientError> {
+        Ok(self.shared.download_media(url).await?)
+    }
+
     pub async fn upload_file(&self, path: &str) -> Result<UploadedFile, RelayClientError> {
         let metadata = std::fs::metadata(path)?;
         if !metadata.is_file() {
