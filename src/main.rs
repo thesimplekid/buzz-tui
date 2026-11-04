@@ -1082,6 +1082,19 @@ fn apply_live_event(app: &mut App, event: LiveEvent, refresh: &mut RefreshRuntim
                 app.apply_typing_indicator(pubkey);
             }
         }
+        LiveEvent::MembershipNotice { added, channel_id } => {
+            let label = app
+                .channels
+                .iter()
+                .find(|channel| channel.id == channel_id)
+                .map(|channel| channel.name.clone())
+                .unwrap_or_else(|| channel_id.get(..8).unwrap_or(&channel_id).to_string());
+            app.status = format!(
+                "you were {} #{label}",
+                if added { "added to" } else { "removed from" }
+            );
+            refresh.request_primary(RefreshKind::Full, app.refresh_target());
+        }
         LiveEvent::WorkspaceChanged => {
             refresh.request_primary(RefreshKind::Full, app.refresh_target());
         }

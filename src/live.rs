@@ -2,10 +2,10 @@ use std::time::{Duration, Instant};
 
 use buzz_client::RelayMessage;
 use buzz_core::kind::{
-    KIND_CONTACT_LIST, KIND_DELETION, KIND_EMOJI_SET, KIND_NIP29_DELETE_EVENT,
-    KIND_NIP29_GROUP_MEMBERS, KIND_NIP29_GROUP_METADATA, KIND_PRESENCE_SNAPSHOT,
-    KIND_PRESENCE_UPDATE, KIND_REACTION, KIND_READ_STATE, KIND_STREAM_MESSAGE_EDIT, KIND_TEXT_NOTE,
-    KIND_TYPING_INDICATOR,
+    KIND_CONTACT_LIST, KIND_DELETION, KIND_EMOJI_SET, KIND_MEMBER_ADDED_NOTIFICATION,
+    KIND_MEMBER_REMOVED_NOTIFICATION, KIND_NIP29_DELETE_EVENT, KIND_NIP29_GROUP_MEMBERS,
+    KIND_NIP29_GROUP_METADATA, KIND_PRESENCE_SNAPSHOT, KIND_PRESENCE_UPDATE, KIND_REACTION,
+    KIND_READ_STATE, KIND_STREAM_MESSAGE_EDIT, KIND_TEXT_NOTE, KIND_TYPING_INDICATOR,
 };
 use nostr::{Filter, PublicKey};
 use tokio::sync::mpsc::UnboundedSender;
@@ -65,6 +65,11 @@ pub enum LiveEvent {
     },
     ReactionsChanged {
         target_ids: Vec<String>,
+    },
+    /// The relay signed a notice that we joined or left a channel.
+    MembershipNotice {
+        added: bool,
+        channel_id: String,
     },
     WorkspaceChanged,
     Notice(String),
@@ -395,6 +400,7 @@ fn workspace_invalidation_filters(
     let presence_pubkeys = presence_public_keys(public_key, presence_pubkeys);
     vec![
         TuiRelayClient::joined_channels_filter(public_key, since),
+        TuiRelayClient::membership_notices_filter(public_key, since),
         TuiRelayClient::mentions_filter(public_key, since),
         TuiRelayClient::app_data_filter(public_key, since),
         TuiRelayClient::contacts_filter(public_key, since),
@@ -485,13 +491,33 @@ fn live_event_for_relay_event(event: &nostr::Event) -> Option<LiveEvent> {
             pubkey: event.pubkey.to_hex(),
         });
     }
+    if matches!(
+        u32::from(kind),
+        KIND_MEMBER_ADDED_NOTIFICATION | KIND_MEMBER_REMOVED_NOTIFICATION
+    ) {
+        let channel_id = event.tags.iter().find_map(|tag| {
+            let parts = tag.as_slice();
+            (parts.first().map(String::as_str) == Some("h"))
+                .then(|| parts.get(1).cloned())
+                .flatten()
+        });
+        if let Some(channel_id) = channel_id {
+            return Some(LiveEvent::MembershipNotice {
+                added: u32::from(kind) == KIND_MEMBER_ADDED_NOTIFICATION,
+                channel_id,
+            });
+        }
+        // No channel tag: fall through to a plain workspace refresh.
+    }
     workspace_invalidation_kind(kind).then_some(LiveEvent::WorkspaceChanged)
 }
 
 fn workspace_invalidation_kind(kind: u16) -> bool {
     matches!(
         u32::from(kind),
-        KIND_NIP29_GROUP_MEMBERS
+        KIND_MEMBER_ADDED_NOTIFICATION
+            | KIND_MEMBER_REMOVED_NOTIFICATION
+            | KIND_NIP29_GROUP_MEMBERS
             | KIND_TEXT_NOTE
             | KIND_READ_STATE
             | KIND_CONTACT_LIST
@@ -611,6 +637,62 @@ mod tests {
                 pubkey: keys.public_key().to_hex(),
                 thread_root: Some("b".repeat(64))
             })
+        );
+    }
+
+    #[test]
+    fn membership_notices_are_subscribed_and_classified() {
+        let keys = Keys::generate();
+        let client = TuiRelayClient::new(
+            "http://localhost:3000",
+            &keys.secret_key().to_secret_hex(),
+            None,
+        )
+        .unwrap();
+        // Notices are signed by the relay and p-tag the member. Sign with a
+        // separate key: nostr's EventBuilder drops p tags matching the author.
+        let relay_keys = Keys::generate();
+        let channel_id = Uuid::new_v4().to_string();
+        let build_notice = |kind: u32| {
+            EventBuilder::new(Kind::Custom(kind as u16), "{}")
+                .tags([
+                    Tag::public_key(keys.public_key()),
+                    Tag::parse(["h", &channel_id]).unwrap(),
+                ])
+                .sign_with_keys(&relay_keys)
+                .unwrap()
+        };
+        let added = build_notice(KIND_MEMBER_ADDED_NOTIFICATION);
+        let removed = build_notice(KIND_MEMBER_REMOVED_NOTIFICATION);
+
+        for notice in [&added, &removed] {
+            assert!(workspace_invalidation_filters(&client, &[], Some(0))
+                .iter()
+                .any(|filter| filter
+                    .match_event(notice, nostr::filter::MatchEventOptions::default())));
+        }
+        assert_eq!(
+            live_event_for_relay_event(&added),
+            Some(LiveEvent::MembershipNotice {
+                added: true,
+                channel_id: channel_id.clone()
+            })
+        );
+        assert_eq!(
+            live_event_for_relay_event(&removed),
+            Some(LiveEvent::MembershipNotice {
+                added: false,
+                channel_id
+            })
+        );
+
+        // A notice without a channel tag still invalidates the workspace.
+        let untagged = EventBuilder::new(Kind::Custom(KIND_MEMBER_ADDED_NOTIFICATION as u16), "{}")
+            .sign_with_keys(&keys)
+            .unwrap();
+        assert_eq!(
+            live_event_for_relay_event(&untagged),
+            Some(LiveEvent::WorkspaceChanged)
         );
     }
 

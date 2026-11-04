@@ -14,14 +14,15 @@ use buzz_core::kind::{
     KIND_DM_OPEN, KIND_DM_VISIBILITY, KIND_EMOJI_SET, KIND_EVENT_REMINDER, KIND_GIT_ISSUE,
     KIND_GIT_PATCH, KIND_GIT_PR_UPDATE, KIND_GIT_PULL_REQUEST, KIND_GIT_REPO_ANNOUNCEMENT,
     KIND_GIT_STATUS_CLOSED, KIND_GIT_STATUS_DRAFT, KIND_GIT_STATUS_MERGED, KIND_GIT_STATUS_OPEN,
-    KIND_HUDDLE_STARTED, KIND_LONG_FORM, KIND_MANAGED_AGENT, KIND_NIP29_GROUP_MEMBERS,
-    KIND_NIP29_GROUP_METADATA, KIND_NIP43_MEMBERSHIP_LIST, KIND_PRESENCE_SNAPSHOT,
-    KIND_PRESENCE_UPDATE, KIND_REACTION, KIND_READ_STATE, KIND_REPORT, KIND_STREAM_MESSAGE,
-    KIND_STREAM_MESSAGE_EDIT, KIND_STREAM_MESSAGE_V2, KIND_TEXT_NOTE, KIND_TYPING_INDICATOR,
-    KIND_USER_STATUS, KIND_WORKFLOW_CANCELLED, KIND_WORKFLOW_COMPLETED, KIND_WORKFLOW_DEF,
-    KIND_WORKFLOW_FAILED, KIND_WORKFLOW_STEP_COMPLETED, KIND_WORKFLOW_STEP_FAILED,
-    KIND_WORKFLOW_STEP_STARTED, KIND_WORKFLOW_TRIGGER, KIND_WORKFLOW_TRIGGERED,
-    RELAY_ADMIN_ADD_MEMBER, RELAY_ADMIN_CHANGE_ROLE, RELAY_ADMIN_REMOVE_MEMBER,
+    KIND_HUDDLE_STARTED, KIND_LONG_FORM, KIND_MANAGED_AGENT, KIND_MEMBER_ADDED_NOTIFICATION,
+    KIND_MEMBER_REMOVED_NOTIFICATION, KIND_NIP29_GROUP_MEMBERS, KIND_NIP29_GROUP_METADATA,
+    KIND_NIP43_MEMBERSHIP_LIST, KIND_PRESENCE_SNAPSHOT, KIND_PRESENCE_UPDATE, KIND_REACTION,
+    KIND_READ_STATE, KIND_REPORT, KIND_STREAM_MESSAGE, KIND_STREAM_MESSAGE_EDIT,
+    KIND_STREAM_MESSAGE_V2, KIND_TEXT_NOTE, KIND_TYPING_INDICATOR, KIND_USER_STATUS,
+    KIND_WORKFLOW_CANCELLED, KIND_WORKFLOW_COMPLETED, KIND_WORKFLOW_DEF, KIND_WORKFLOW_FAILED,
+    KIND_WORKFLOW_STEP_COMPLETED, KIND_WORKFLOW_STEP_FAILED, KIND_WORKFLOW_STEP_STARTED,
+    KIND_WORKFLOW_TRIGGER, KIND_WORKFLOW_TRIGGERED, RELAY_ADMIN_ADD_MEMBER,
+    RELAY_ADMIN_CHANGE_ROLE, RELAY_ADMIN_REMOVE_MEMBER,
 };
 use buzz_sdk::mentions::{extract_nostr_uris, normalize_mention_pubkeys, strip_code_regions};
 use buzz_sdk::{
@@ -447,6 +448,23 @@ impl TuiRelayClient {
     pub fn joined_channels_filter(pubkey: PublicKey, since: Option<u64>) -> Filter {
         let filter = Filter::new()
             .kind(Kind::Custom(KIND_NIP29_GROUP_MEMBERS as u16))
+            .custom_tag(SingleLetterTag::lowercase(Alphabet::P), pubkey.to_hex());
+        if let Some(since) = since {
+            filter.since(Timestamp::from(since))
+        } else {
+            filter
+        }
+    }
+
+    /// Relay-signed notices that we were added to or removed from a channel
+    /// (kinds 44100/44101). Result-gated: the relay only delivers them to the
+    /// tagged member.
+    pub fn membership_notices_filter(pubkey: PublicKey, since: Option<u64>) -> Filter {
+        let filter = Filter::new()
+            .kinds([
+                Kind::Custom(KIND_MEMBER_ADDED_NOTIFICATION as u16),
+                Kind::Custom(KIND_MEMBER_REMOVED_NOTIFICATION as u16),
+            ])
             .custom_tag(SingleLetterTag::lowercase(Alphabet::P), pubkey.to_hex());
         if let Some(since) = since {
             filter.since(Timestamp::from(since))
@@ -3259,7 +3277,7 @@ impl TuiRelayClient {
                 None,
                 None,
             )
-                .map_err(|error| RelayClientError::Builder(error.to_string()))?,
+            .map_err(|error| RelayClientError::Builder(error.to_string()))?,
         )?;
         self.submit_event(&event).await
     }
