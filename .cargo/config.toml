@@ -1,7 +1,0 @@
-# Temporary local override: point buzz-tui's git deps at the rebased
-# working copy of the buzz fork instead of the pinned rev bca067d8.
-[patch."https://github.com/thesimplekid/buzz"]
-buzz-client = { path = "../buzz/crates/buzz-client" }
-buzz-pairing-client = { path = "../buzz/crates/buzz-pairing-client" }
-buzz-core = { path = "../buzz/crates/buzz-core" }
-buzz-sdk = { path = "../buzz/crates/buzz-sdk" }

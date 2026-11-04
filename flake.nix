@@ -4,7 +4,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     buzz-src = {
-      url = "github:thesimplekid/buzz/bca067d8cf5c84236d70ee386442879256afba2a";
+      url = "github:thesimplekid/buzz/d33aa864505557e8f65c478363d24a9c1962d14d";
       flake = false;
     };
   };
