@@ -578,6 +578,47 @@ pub fn message_media_urls(content: &str) -> Vec<String> {
     urls
 }
 
+/// Extract the HTTPS link URLs from a message body: markdown links
+/// (`[label](url)` and `![label](url)`) and bare URLs, deduplicated in order
+/// of first appearance. Only HTTPS is returned; the link preview fetcher
+/// refuses anything else.
+pub fn message_link_urls(content: &str) -> Vec<String> {
+    let mut urls: Vec<String> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut consider = |url: &str, urls: &mut Vec<String>| {
+        if url.starts_with("https://")
+            && !url.chars().any(char::is_whitespace)
+            && seen.insert(url.to_string())
+        {
+            urls.push(url.to_string());
+        }
+    };
+
+    // Markdown links are the author's explicit links; collect them first.
+    let mut cursor = 0;
+    while let Some(offset) = content[cursor..].find("](") {
+        let open = cursor + offset;
+        let after = &content[open + 2..];
+        let Some(close) = after.find(')') else {
+            break;
+        };
+        if content[..open].rfind('[').is_some() {
+            consider(&after[..close], &mut urls);
+        }
+        cursor = open + 2 + close + 1;
+    }
+
+    // Bare URLs outside markdown.
+    for word in content.split_whitespace() {
+        let trimmed = word.trim_matches(|c: char| {
+            c.is_ascii_punctuation() && !matches!(c, '/' | '-' | '_' | '~')
+        });
+        consider(trimmed, &mut urls);
+    }
+
+    urls
+}
+
 fn media_kind(url: &str) -> &'static str {
     let lower = url.to_lowercase();
     let path = lower.split(['?', '#']).next().unwrap_or(&lower);
@@ -720,6 +761,35 @@ mod tests {
         let body = "intro\n```rust\nlet x = 1;\n```\noutro";
         // 1 intro + open fence + 1 code + close fence + 1 outro = 5
         assert_eq!(render_message_body(body).len(), 5);
+    }
+
+    #[test]
+    fn extracts_link_urls_from_message_bodies() {
+        assert_eq!(message_link_urls("no links here"), Vec::<String>::new());
+        // Markdown links, media links and bare URLs are all collected.
+        assert_eq!(
+            message_link_urls(
+                "see [docs](https://example.com/docs) and https://other.example/page)"
+            ),
+            vec![
+                "https://example.com/docs".to_string(),
+                "https://other.example/page".to_string(),
+            ]
+        );
+        // Duplicates collapse to the first appearance.
+        assert_eq!(
+            message_link_urls("[a](https://x.example/) https://x.example/"),
+            vec!["https://x.example/".to_string()]
+        );
+        // Only HTTPS qualifies; trailing punctuation is trimmed.
+        assert_eq!(
+            message_link_urls("http://insecure.example [x](http://also.example)"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            message_link_urls("(https://paren.example/a/b)"),
+            vec!["https://paren.example/a/b".to_string()]
+        );
     }
 
     #[test]

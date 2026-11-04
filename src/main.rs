@@ -7,6 +7,7 @@ mod cli;
 mod client;
 mod clipboard;
 mod identity;
+mod link_preview;
 mod live;
 mod local_relay;
 mod memory;
@@ -600,6 +601,7 @@ async fn run_app(
     let (read_state_tx, mut read_state_rx) = tokio::sync::mpsc::unbounded_channel();
     let (send_tx, mut send_rx) = tokio::sync::mpsc::unbounded_channel();
     let (media_tx, mut media_rx) = tokio::sync::mpsc::unbounded_channel::<MediaDownloadResult>();
+    let (preview_tx, mut preview_rx) = tokio::sync::mpsc::unbounded_channel::<LinkPreviewResult>();
     let (palette_tx, mut palette_rx) =
         tokio::sync::mpsc::unbounded_channel::<PaletteSearchResult>();
     let (pairing_tx, mut pairing_rx) = tokio::sync::mpsc::unbounded_channel::<PairingEvent>();
@@ -796,6 +798,17 @@ async fn run_app(
         }
         for result in drain_channel(&mut media_rx) {
             app.status = media_download_status(&result);
+        }
+        if let Some(pending) = app.take_pending_link_preview() {
+            spawn_link_previews(pending, preview_tx.clone());
+        }
+        for result in drain_channel(&mut preview_rx) {
+            app.apply_link_previews(result.message_id, result.previews);
+            if result.failures.is_empty() {
+                app.status = "link previews updated in the detail panel".to_string();
+            } else {
+                app.status = format!("link previews: {}", result.failures.join("; "));
+            }
         }
         if let Some(pending) = app.take_pending_media_download() {
             match app.cli.private_key().and_then(|private_key| {
@@ -1218,6 +1231,44 @@ struct MediaDownloadResult {
     message_id: String,
     saved: Vec<String>,
     failures: Vec<String>,
+}
+
+/// Result of a background link-preview fetch, stored in the app state.
+struct LinkPreviewResult {
+    message_id: String,
+    previews: Vec<link_preview::LinkPreview>,
+    failures: Vec<String>,
+}
+
+fn spawn_link_previews(
+    pending: app::PendingLinkPreview,
+    tx: tokio::sync::mpsc::UnboundedSender<LinkPreviewResult>,
+) {
+    tokio::spawn(async move {
+        let mut previews = Vec::new();
+        let mut failures = Vec::new();
+        for url in &pending.urls {
+            match link_preview::fetch(url).await {
+                Ok(preview) => previews.push(preview),
+                Err(error) => failures.push(format!("{}: {error}", link_label(url))),
+            }
+        }
+        let _ = tx.send(LinkPreviewResult {
+            message_id: pending.message_id,
+            previews,
+            failures,
+        });
+    });
+}
+
+fn link_label(url: &str) -> String {
+    let host = url
+        .strip_prefix("https://")
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or(url);
+    host.to_string()
 }
 
 fn spawn_media_download(
@@ -1848,6 +1899,9 @@ async fn handle_key(
         }
         KeyCode::Char('S') if is_message_detail_focus(app.focus) => {
             app.queue_selected_message_media_download();
+        }
+        KeyCode::Char('p') if is_message_detail_focus(app.focus) => {
+            app.queue_selected_message_link_previews();
         }
         KeyCode::Char('c') if !text_input => {
             app.focus_composer();

@@ -2728,6 +2728,34 @@ fn draw_message_detail(
     let (body_lines, body_hyperlinks) =
         crate::render::render_message_body_with_hyperlinks(content, detail_width);
     lines.extend(body_lines);
+    if let Some(previews) = app.link_previews.get(&message.id) {
+        for preview in previews {
+            let mut header = vec![
+                Span::styled("🔗 ", Style::new().fg(Color::Yellow)),
+                Span::styled(
+                    preview.title.clone(),
+                    Style::new().add_modifier(Modifier::BOLD),
+                ),
+            ];
+            if let Some(site_name) = &preview.site_name {
+                header.push(Span::styled(
+                    format!(" — {site_name}"),
+                    Style::new().fg(Color::DarkGray),
+                ));
+            }
+            let mut preview_lines = vec![Line::from(""), Line::from(header)];
+            if let Some(description) = &preview.description {
+                preview_lines.push(Line::from(Span::styled(
+                    format!("  {description}"),
+                    Style::new().fg(Color::DarkGray),
+                )));
+            }
+            lines.extend(crate::render::wrap_message_detail_lines(
+                preview_lines,
+                detail_width,
+            ));
+        }
+    }
     let visible_rows = area.height.saturating_sub(2) as usize;
     let max_scroll = lines
         .len()

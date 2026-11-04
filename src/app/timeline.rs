@@ -1,6 +1,6 @@
 use super::{
-    clamp_index, collapse_thread_replies, short_id, App, ChannelScope, Focus, PendingMediaDownload,
-    ThreadContext, TimelineMode,
+    clamp_index, collapse_thread_replies, short_id, App, ChannelScope, Focus, PendingLinkPreview,
+    PendingMediaDownload, ThreadContext, TimelineMode,
 };
 use crate::client::app_data::thread_context_key;
 use crate::client::{Channel, Message, TuiMessageView};
@@ -566,6 +566,42 @@ impl App {
 
     pub fn take_pending_media_download(&mut self) -> Option<PendingMediaDownload> {
         self.pending_media_download.take()
+    }
+
+    /// Queue link-preview fetches for the selected message's HTTPS links.
+    /// The main loop picks this up and runs it off the render loop.
+    pub fn queue_selected_message_link_previews(&mut self) {
+        let Some(message) = self.selected_timeline_message() else {
+            self.status = "No message selected".to_string();
+            return;
+        };
+        let urls = crate::render::message_link_urls(&message.content);
+        if urls.is_empty() {
+            self.status = "Selected message has no HTTPS links".to_string();
+            return;
+        }
+        self.pending_link_preview = Some(PendingLinkPreview {
+            message_id: message.id.clone(),
+            urls,
+        });
+        self.status = "Fetching link previews…".to_string();
+    }
+
+    pub fn take_pending_link_preview(&mut self) -> Option<PendingLinkPreview> {
+        self.pending_link_preview.take()
+    }
+
+    /// Store fetched previews; a re-fetch replaces earlier results.
+    pub fn apply_link_previews(
+        &mut self,
+        message_id: String,
+        previews: Vec<crate::link_preview::LinkPreview>,
+    ) {
+        if previews.is_empty() {
+            self.link_previews.remove(&message_id);
+        } else {
+            self.link_previews.insert(message_id, previews);
+        }
     }
 
     pub fn reset_message_detail_scroll(&mut self) {

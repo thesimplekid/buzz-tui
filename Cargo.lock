@@ -379,6 +379,7 @@ dependencies = [
  "qrcode",
  "rand 0.10.2",
  "ratatui",
+ "reqwest",
  "rustls",
  "serde",
  "serde_json",

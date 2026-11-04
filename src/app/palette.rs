@@ -34,6 +34,7 @@ pub enum CommandId {
     Quit,
     CopyMessage,
     SaveMessageMedia,
+    FetchLinkPreviews,
     EditMessage,
     DeleteMessage,
     ReplyInThread,
@@ -455,6 +456,13 @@ const COMMANDS: &[CommandDescriptor] = &[
         scope: CommandScope::Timeline,
     },
     CommandDescriptor {
+        id: CommandId::FetchLinkPreviews,
+        label: "Preview links",
+        aliases: &["link preview", "fetch links", "open graph"],
+        keybinding: Some("p"),
+        scope: CommandScope::Timeline,
+    },
+    CommandDescriptor {
         id: CommandId::EditMessage,
         label: "Edit message",
         aliases: &["edit"],
@@ -791,6 +799,22 @@ impl App {
                     None
                 }
             }
+            CommandId::FetchLinkPreviews => {
+                if !matches!(
+                    self.palette_return_focus,
+                    Focus::Timeline | Focus::Feed | Focus::Pulse
+                ) {
+                    Some("focus a message list first")
+                } else if self
+                    .selected_timeline_message()
+                    .map(|message| crate::render::message_link_urls(&message.content).is_empty())
+                    .unwrap_or(true)
+                {
+                    Some("select a message with links first")
+                } else {
+                    None
+                }
+            }
             CommandId::EditMessage
             | CommandId::DeleteMessage
             | CommandId::ReplyInThread
@@ -863,6 +887,7 @@ impl App {
             CommandId::Quit => self.quit(),
             CommandId::CopyMessage => self.copy_selected_message_to_clipboard(),
             CommandId::SaveMessageMedia => self.queue_selected_message_media_download(),
+            CommandId::FetchLinkPreviews => self.queue_selected_message_link_previews(),
             CommandId::EditMessage => self.edit_selected_message(),
             CommandId::DeleteMessage => self.request_confirm(ConfirmAction::DeleteMessage),
             CommandId::ReplyInThread => self.open_selected_thread().await,

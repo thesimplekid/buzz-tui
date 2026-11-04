@@ -62,6 +62,13 @@ pub struct PendingMediaDownload {
     pub urls: Vec<String>,
 }
 
+/// A link-preview fetch queued from the UI, executed off the render loop.
+#[derive(Clone, Debug)]
+pub struct PendingLinkPreview {
+    pub message_id: String,
+    pub urls: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingMessageSend {
     pub client: TuiRelayClient,
@@ -688,6 +695,10 @@ pub struct App {
     pending_pairing_request: Option<PairingRequest>,
     /// Media download requested from the UI, executed by the main loop.
     pending_media_download: Option<PendingMediaDownload>,
+    /// Link-preview fetch requested from the UI, executed by the main loop.
+    pending_link_preview: Option<PendingLinkPreview>,
+    /// Fetched link previews by message id, rendered in the detail panel.
+    pub link_previews: std::collections::HashMap<String, Vec<crate::link_preview::LinkPreview>>,
     pub selected_agent: usize,
     pub relay_agents: Vec<RelayAgentInfo>,
     relay_agents_refresh_requested: bool,
@@ -968,6 +979,8 @@ impl App {
             pairing: None,
             pending_pairing_request: None,
             pending_media_download: None,
+            pending_link_preview: None,
+            link_previews: std::collections::HashMap::new(),
             selected_agent: 0,
             relay_agents: Vec::new(),
             relay_agents_refresh_requested: layout.agent_panel_visible,
