@@ -575,6 +575,9 @@ pub struct CreateChannelOptions {
     pub name: String,
     pub channel_type: String,
     pub visibility: String,
+    /// `join_role` applied after creation: "member" (default, joiners can
+    /// post) or "guest" (announce channel, joiners are read-only).
+    pub join_policy: String,
     pub description: String,
     pub ttl: Option<i32>,
 }

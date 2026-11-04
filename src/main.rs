@@ -2077,6 +2077,9 @@ async fn handle_key(
         KeyCode::F(4) if app.focus == Focus::CreateChannel => {
             app.cycle_new_channel_expiry();
         }
+        KeyCode::F(5) if app.focus == Focus::CreateChannel => {
+            app.cycle_new_channel_join_policy();
+        }
         KeyCode::F(3) if app.focus == Focus::CreateChannel => {
             app.cycle_new_channel_visibility();
         }

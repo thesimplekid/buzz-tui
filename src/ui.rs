@@ -3650,6 +3650,7 @@ fn channel_create_field_label(field: CreateChannelField) -> &'static str {
         CreateChannelField::Name => "Name",
         CreateChannelField::Type => "Type",
         CreateChannelField::Visibility => "Visibility",
+        CreateChannelField::JoinPolicy => "Join policy",
         CreateChannelField::Expiry => "Expiry",
         CreateChannelField::Description => "Description",
     }
@@ -3660,6 +3661,7 @@ fn channel_create_current_text(app: &App) -> &str {
         CreateChannelField::Name => &app.new_channel_name,
         CreateChannelField::Type => app.new_channel_type.label(),
         CreateChannelField::Visibility => app.new_channel_visibility.label(),
+        CreateChannelField::JoinPolicy => app.new_channel_join_policy.label(),
         CreateChannelField::Expiry => app.new_channel_expiry.label(),
         CreateChannelField::Description => &app.new_channel_description,
     }
@@ -3670,6 +3672,7 @@ fn channel_create_placeholder(field: CreateChannelField) -> &'static str {
         CreateChannelField::Name => "Type a channel name, Enter to create",
         CreateChannelField::Type => "F2 cycles stream or forum",
         CreateChannelField::Visibility => "F3 cycles open or private",
+        CreateChannelField::JoinPolicy => "F5 cycles open or announce",
         CreateChannelField::Expiry => "F4 cycles permanent, 7 days, 1 day, or 1 hour",
         CreateChannelField::Description => "Optional description, Enter to create",
     }

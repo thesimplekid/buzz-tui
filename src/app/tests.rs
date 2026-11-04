@@ -1835,6 +1835,42 @@ fn create_channel_expiry_cycles_to_ttl_values() {
 }
 
 #[test]
+fn create_channel_join_policy_cycles_and_resets() {
+    let mut app = test_app();
+    assert_eq!(app.new_channel_join_policy.label(), "open");
+    assert_eq!(app.new_channel_join_policy.join_role(), "member");
+
+    app.cycle_new_channel_join_policy();
+    assert_eq!(app.new_channel_join_policy.label(), "announce");
+    assert_eq!(app.new_channel_join_policy.join_role(), "guest");
+
+    app.cycle_new_channel_join_policy();
+    assert_eq!(app.new_channel_join_policy.label(), "open");
+
+    // The form resets to the default open policy, like the other fields.
+    app.cycle_new_channel_join_policy();
+    app.clear_new_channel_inputs();
+    assert_eq!(app.new_channel_join_policy, NewChannelJoinPolicy::Open);
+}
+
+#[test]
+fn create_channel_form_visits_join_policy_between_visibility_and_expiry() {
+    let mut app = test_app();
+    assert_eq!(app.new_channel_field, CreateChannelField::Name);
+    app.next_create_channel_field();
+    app.next_create_channel_field();
+    assert_eq!(app.new_channel_field, CreateChannelField::Visibility);
+    app.next_create_channel_field();
+    assert_eq!(app.new_channel_field, CreateChannelField::JoinPolicy);
+    app.next_create_channel_field();
+    assert_eq!(app.new_channel_field, CreateChannelField::Expiry);
+    app.previous_create_channel_field();
+    assert_eq!(app.new_channel_field, CreateChannelField::JoinPolicy);
+    app.previous_create_channel_field();
+    assert_eq!(app.new_channel_field, CreateChannelField::Visibility);
+}
+
+#[test]
 fn remote_read_state_advances_frontiers_and_clears_covered_manual_unread() {
     let mut app = test_app();
     app.channels = vec![test_channel("one", "one")];
@@ -2786,6 +2822,7 @@ async fn live_relay_smoke_exercises_tui_paths() {
             name: format!("tui-smoke-{suffix}"),
             channel_type: "stream".to_string(),
             visibility: "open".to_string(),
+            join_policy: "member".to_string(),
             description: "buzz-tui live smoke".to_string(),
             ttl: None,
         })

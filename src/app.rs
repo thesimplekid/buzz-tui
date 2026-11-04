@@ -180,6 +180,7 @@ pub enum CreateChannelField {
     Name,
     Type,
     Visibility,
+    JoinPolicy,
     Expiry,
     Description,
 }
@@ -305,6 +306,39 @@ impl NewChannelVisibility {
         match self {
             NewChannelVisibility::Open => NewChannelVisibility::Private,
             NewChannelVisibility::Private => NewChannelVisibility::Open,
+        }
+    }
+}
+
+/// How new people may join the channel being created. Maps to the channel's
+/// `join_role` setting: `Open` lets joiners post, `Announce` makes it an
+/// announce channel anyone can read but only promoted members can write.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NewChannelJoinPolicy {
+    Open,
+    Announce,
+}
+
+impl NewChannelJoinPolicy {
+    pub fn label(self) -> &'static str {
+        match self {
+            NewChannelJoinPolicy::Open => "open",
+            NewChannelJoinPolicy::Announce => "announce",
+        }
+    }
+
+    /// The `join_role` value this policy sends to the relay.
+    pub fn join_role(self) -> &'static str {
+        match self {
+            NewChannelJoinPolicy::Open => "member",
+            NewChannelJoinPolicy::Announce => "guest",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            NewChannelJoinPolicy::Open => NewChannelJoinPolicy::Announce,
+            NewChannelJoinPolicy::Announce => NewChannelJoinPolicy::Open,
         }
     }
 }
@@ -763,6 +797,7 @@ pub struct App {
     pub new_channel_description: String,
     pub new_channel_type: NewChannelType,
     pub new_channel_visibility: NewChannelVisibility,
+    pub new_channel_join_policy: NewChannelJoinPolicy,
     pub new_channel_expiry: NewChannelExpiry,
     pub new_channel_field: CreateChannelField,
     pub dm_pubkey: String,
@@ -1029,6 +1064,7 @@ impl App {
             new_channel_description: String::new(),
             new_channel_type: NewChannelType::Stream,
             new_channel_visibility: NewChannelVisibility::Open,
+            new_channel_join_policy: NewChannelJoinPolicy::Open,
             new_channel_expiry: NewChannelExpiry::Permanent,
             new_channel_field: CreateChannelField::Name,
             dm_pubkey: String::new(),
@@ -3837,7 +3873,8 @@ impl App {
         self.new_channel_field = match self.new_channel_field {
             CreateChannelField::Name => CreateChannelField::Type,
             CreateChannelField::Type => CreateChannelField::Visibility,
-            CreateChannelField::Visibility => CreateChannelField::Expiry,
+            CreateChannelField::Visibility => CreateChannelField::JoinPolicy,
+            CreateChannelField::JoinPolicy => CreateChannelField::Expiry,
             CreateChannelField::Expiry => CreateChannelField::Description,
             CreateChannelField::Description => CreateChannelField::Name,
         };
@@ -3848,7 +3885,8 @@ impl App {
             CreateChannelField::Name => CreateChannelField::Description,
             CreateChannelField::Type => CreateChannelField::Name,
             CreateChannelField::Visibility => CreateChannelField::Type,
-            CreateChannelField::Expiry => CreateChannelField::Visibility,
+            CreateChannelField::JoinPolicy => CreateChannelField::Visibility,
+            CreateChannelField::Expiry => CreateChannelField::JoinPolicy,
             CreateChannelField::Description => CreateChannelField::Expiry,
         };
     }
@@ -3863,6 +3901,14 @@ impl App {
         self.status = format!(
             "New channel visibility {}",
             self.new_channel_visibility.label()
+        );
+    }
+
+    pub fn cycle_new_channel_join_policy(&mut self) {
+        self.new_channel_join_policy = self.new_channel_join_policy.next();
+        self.status = format!(
+            "New channel join policy {}",
+            self.new_channel_join_policy.label()
         );
     }
 
@@ -5856,6 +5902,7 @@ impl App {
             name: name.clone(),
             channel_type: self.new_channel_type.label().to_string(),
             visibility: self.new_channel_visibility.label().to_string(),
+            join_policy: self.new_channel_join_policy.join_role().to_string(),
             description: self.new_channel_description.trim().to_string(),
             ttl: self.new_channel_expiry.ttl_seconds(),
         };
@@ -5878,9 +5925,15 @@ impl App {
                     self.selected_channel = index;
                     self.load_selected_channel().await;
                 }
+                let join_policy = if self.new_channel_join_policy == NewChannelJoinPolicy::Announce
+                {
+                    ", announce"
+                } else {
+                    ""
+                };
                 self.status = format!(
-                    "Created #{} ({}, {})",
-                    name, options.channel_type, options.visibility
+                    "Created #{} ({}, {}{})",
+                    name, options.channel_type, options.visibility, join_policy
                 );
             }
             Err(error) => self.status = format!("create channel: {error}"),
@@ -5904,6 +5957,7 @@ impl App {
             CreateChannelField::Description => Some(&mut self.new_channel_description),
             CreateChannelField::Type
             | CreateChannelField::Visibility
+            | CreateChannelField::JoinPolicy
             | CreateChannelField::Expiry => None,
         }
     }
@@ -5971,6 +6025,7 @@ impl App {
         self.new_channel_description.clear();
         self.new_channel_type = NewChannelType::Stream;
         self.new_channel_visibility = NewChannelVisibility::Open;
+        self.new_channel_join_policy = NewChannelJoinPolicy::Open;
         self.new_channel_expiry = NewChannelExpiry::Permanent;
         self.new_channel_field = CreateChannelField::Name;
     }

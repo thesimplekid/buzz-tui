@@ -1871,6 +1871,17 @@ impl TuiRelayClient {
                 )))
             }
         };
+        // The create event cannot carry `join_role`, so a non-default policy
+        // is applied with a follow-up metadata edit after creation.
+        let join_role = match options.join_policy.as_str() {
+            "" | "member" => None,
+            "guest" => Some(buzz_sdk::ChannelJoinRole::Guest),
+            other => {
+                return Err(RelayClientError::Builder(format!(
+                    "invalid join policy {other:?}"
+                )))
+            }
+        };
         let builder = buzz_sdk::build_create_channel(
             channel_id,
             &options.name,
@@ -1884,6 +1895,28 @@ impl TuiRelayClient {
         let event = self.sign_event(builder)?;
         let mut response = self.submit_event(&event).await?;
         response["channel_id"] = json!(channel_id.to_string());
+
+        // The channel exists at this point; a failure here is reported
+        // without discarding that.
+        if let Some(join_role) = join_role {
+            let edit = buzz_sdk::build_update_channel(
+                channel_id,
+                None,
+                None,
+                None,
+                None,
+                Some(join_role),
+                None,
+                None,
+            )
+            .map_err(|error| RelayClientError::Builder(error.to_string()))?;
+            let event = self.sign_event(edit)?;
+            if let Err(error) = self.submit_event(&event).await {
+                return Err(RelayClientError::Builder(format!(
+                    "channel created, but applying the join policy failed: {error}"
+                )));
+            }
+        }
         Ok(response)
     }
 
