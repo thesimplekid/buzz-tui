@@ -619,6 +619,36 @@ fn draw_pairing(frame: &mut Frame<'_>, app: &App) {
                 inner,
             );
         }
+        crate::app::PairingUiStep::CodeEntry => {
+            let code = pairing.sas.as_deref().unwrap_or("------");
+            let formatted = if code.len() == 6 {
+                format!("{} {}", &code[..3], &code[3..])
+            } else {
+                code.to_string()
+            };
+            let lines = vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    "Enter this code in Buzz mobile",
+                    Style::new().add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    formatted,
+                    Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from("The transfer continues automatically once the code is accepted."),
+                Line::from(""),
+                Line::from(Span::styled("Esc cancel", Style::new().fg(Color::Red))),
+            ];
+            frame.render_widget(
+                Paragraph::new(lines)
+                    .alignment(ratatui::layout::Alignment::Center)
+                    .wrap(Wrap { trim: false }),
+                inner,
+            );
+        }
         crate::app::PairingUiStep::Transferring => {
             frame.render_widget(
                 Paragraph::new(

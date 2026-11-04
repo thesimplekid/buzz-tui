@@ -19,6 +19,9 @@ pub enum PairingUiStep {
     Starting,
     Qr,
     Sas,
+    /// The target requested code-entry confirmation (`desktop-code-v1`):
+    /// display the six-digit code; nothing is confirmed locally.
+    CodeEntry,
     Transferring,
     Done,
     Error,
@@ -100,6 +103,13 @@ impl App {
                 pairing.error = None;
                 self.status = "Verify the security code on both devices".to_string();
             }
+            PairingEvent::CodeEntryRequested { code } => {
+                pairing.clear_session_material();
+                pairing.step = PairingUiStep::CodeEntry;
+                pairing.sas = Some(code);
+                pairing.error = None;
+                self.status = "Enter the displayed code in Buzz mobile".to_string();
+            }
             PairingEvent::Complete => {
                 pairing.clear_session_material();
                 pairing.step = PairingUiStep::Done;
@@ -125,6 +135,8 @@ impl App {
         let Some(pairing) = self.pairing.as_mut() else {
             return;
         };
+        // Only the SAS-comparison step has a local confirmation; in the
+        // code-entry step the transfer is driven by the target's submission.
         if pairing.step != PairingUiStep::Sas {
             return;
         }
@@ -244,6 +256,67 @@ mod tests {
         app.close_mobile_pairing();
 
         assert_eq!(app.take_pairing_request(), None);
+        assert!(app.pairing.is_none());
+    }
+
+    #[test]
+    fn code_entry_flow_completes_without_local_confirmation() {
+        let mut app = crate::app::tests::test_app();
+        let keys = nostr::Keys::generate();
+        let private_key = keys.secret_key().to_bech32().expect("encode nsec");
+        app.cli.set_identity(private_key, None);
+        app.focus = Focus::Timeline;
+
+        app.focus_mobile_pairing();
+        let _ = app.take_pairing_request();
+        app.apply_pairing_event(PairingEvent::CodeEntryRequested {
+            code: "654321".to_string(),
+        });
+        assert_eq!(
+            app.pairing.as_ref().map(|pairing| pairing.step),
+            Some(PairingUiStep::CodeEntry)
+        );
+        assert_eq!(
+            app.pairing
+                .as_ref()
+                .and_then(|pairing| pairing.sas.as_deref()),
+            Some("654321")
+        );
+
+        // No local confirmation exists in the code-entry flow: a stray
+        // confirm must not queue a runtime request or advance the step.
+        app.confirm_mobile_pairing_sas();
+        assert_eq!(app.take_pairing_request(), None);
+        assert_eq!(
+            app.pairing.as_ref().map(|pairing| pairing.step),
+            Some(PairingUiStep::CodeEntry)
+        );
+
+        // The transfer is automatic once mobile submits the matching code.
+        app.apply_pairing_event(PairingEvent::Complete);
+        assert_eq!(
+            app.pairing.as_ref().map(|pairing| pairing.step),
+            Some(PairingUiStep::Done)
+        );
+        app.close_mobile_pairing();
+        assert_eq!(app.take_pairing_request(), None);
+        assert!(app.pairing.is_none());
+    }
+
+    #[test]
+    fn code_entry_close_cancels_the_runtime_session() {
+        let mut app = crate::app::tests::test_app();
+        let keys = nostr::Keys::generate();
+        let private_key = keys.secret_key().to_bech32().expect("encode nsec");
+        app.cli.set_identity(private_key, None);
+
+        app.focus_mobile_pairing();
+        let _ = app.take_pairing_request();
+        app.apply_pairing_event(PairingEvent::CodeEntryRequested {
+            code: "123456".to_string(),
+        });
+        app.close_mobile_pairing();
+        assert_eq!(app.take_pairing_request(), Some(PairingRequest::Cancel));
         assert!(app.pairing.is_none());
     }
 }

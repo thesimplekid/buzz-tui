@@ -1,3 +1,7 @@
 /target/
 /dist/
 /result
+
+# Local dev override pointing the buzz crates at a nearby checkout; never
+# commit this - CI builds from the pinned git revs in Cargo.toml.
+.cargo/config.toml
