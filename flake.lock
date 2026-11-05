@@ -3,17 +3,17 @@
     "buzz-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1793783539,
-        "narHash": "sha256-Wxxd80mY5qtnfNPDOqtSg8i0hz1i2DjXY4tC6SqvuGE=",
+        "lastModified": 1793886751,
+        "narHash": "sha256-msgNN6E6xwubhdZPru4hOr9HE0Tj4W5zPFB0fdt3dcY=",
         "owner": "thesimplekid",
         "repo": "buzz",
-        "rev": "d33aa864505557e8f65c478363d24a9c1962d14d",
+        "rev": "967fbd0d4b7e7f401a8024367ee59073611f6340",
         "type": "github"
       },
       "original": {
         "owner": "thesimplekid",
         "repo": "buzz",
-        "rev": "d33aa864505557e8f65c478363d24a9c1962d14d",
+        "rev": "967fbd0d4b7e7f401a8024367ee59073611f6340",
         "type": "github"
       }
     },

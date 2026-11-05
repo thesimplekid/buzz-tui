@@ -24,10 +24,10 @@ system-keyring = ["dep:keyring"]
 anyhow = "1"
 base64 = "0.22"
 # Shared client fork rebased onto upstream main; keep every Buzz crate aligned.
-buzz-client = { git = "https://github.com/thesimplekid/buzz", rev = "d33aa864505557e8f65c478363d24a9c1962d14d" }
-buzz-pairing-client = { git = "https://github.com/thesimplekid/buzz", rev = "d33aa864505557e8f65c478363d24a9c1962d14d" }
-buzz-core = { git = "https://github.com/thesimplekid/buzz", rev = "d33aa864505557e8f65c478363d24a9c1962d14d" }
-buzz-sdk = { git = "https://github.com/thesimplekid/buzz", rev = "d33aa864505557e8f65c478363d24a9c1962d14d" }
+buzz-client = { git = "https://github.com/thesimplekid/buzz", rev = "967fbd0d4b7e7f401a8024367ee59073611f6340" }
+buzz-pairing-client = { git = "https://github.com/thesimplekid/buzz", rev = "967fbd0d4b7e7f401a8024367ee59073611f6340" }
+buzz-core = { git = "https://github.com/thesimplekid/buzz", rev = "967fbd0d4b7e7f401a8024367ee59073611f6340" }
+buzz-sdk = { git = "https://github.com/thesimplekid/buzz", rev = "967fbd0d4b7e7f401a8024367ee59073611f6340" }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = "0.29"
