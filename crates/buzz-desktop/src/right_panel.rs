@@ -6,6 +6,7 @@ use crate::theme;
 
 impl BuzzDesktop {
     pub fn render_right_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let title = match self.right_panel {
             RightPanel::Thread => "Thread",
             RightPanel::Agents => "Relay Agents",
@@ -16,9 +17,9 @@ impl BuzzDesktop {
         div()
             .w(px(360.0))
             .h_full()
-            .bg(theme::color(theme::BG_PANEL))
+            .bg(theme::color(palette.bg_panel))
             .border_l_1()
-            .border_color(theme::color(theme::BORDER))
+            .border_color(theme::color(palette.border))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -27,7 +28,7 @@ impl BuzzDesktop {
                     .h(px(56.0))
                     .px_4()
                     .border_b_1()
-                    .border_color(theme::color(theme::BORDER))
+                    .border_color(theme::color(palette.border))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -35,7 +36,7 @@ impl BuzzDesktop {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                            .text_color(theme::color(palette.text_primary))
                             .child(title),
                     )
                     .child(
@@ -46,8 +47,8 @@ impl BuzzDesktop {
                             .rounded_md()
                             .cursor_pointer()
                             .text_xs()
-                            .text_color(theme::color(theme::TEXT_SECONDARY))
-                            .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                            .text_color(theme::color(palette.text_secondary))
+                            .hover(|s| s.bg(theme::color(palette.bg_surface_hover)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -67,6 +68,7 @@ impl BuzzDesktop {
     }
 
     fn render_thread_panel_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let own_pk = self.own_pubkey_hex();
         let root_msg = self
             .active_thread_root_id
@@ -100,13 +102,14 @@ impl BuzzDesktop {
                             div()
                                 .pb_2()
                                 .border_b_1()
-                                .border_color(theme::color(theme::BORDER))
+                                .border_color(theme::color(palette.border))
                                 .child(self.render_message_row(
                                     &root,
                                     None,
                                     false,
                                     own_pk.as_deref(),
                                     true,
+                                    false,
                                     cx,
                                 )),
                         )
@@ -116,7 +119,7 @@ impl BuzzDesktop {
                             div()
                                 .py_4()
                                 .text_xs()
-                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .text_color(theme::color(palette.text_muted))
                                 .child("Loading replies…"),
                         )
                     })
@@ -125,19 +128,27 @@ impl BuzzDesktop {
                             div()
                                 .py_4()
                                 .text_xs()
-                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .text_color(theme::color(palette.text_muted))
                                 .child("No replies yet. Start the thread below."),
                         )
                     })
                     .children(replies.iter().map(|reply| {
-                        self.render_message_row(reply, None, false, own_pk.as_deref(), true, cx)
+                        self.render_message_row(
+                            reply,
+                            None,
+                            false,
+                            own_pk.as_deref(),
+                            true,
+                            false,
+                            cx,
+                        )
                     })),
             )
             .child(
                 div()
                     .p_3()
                     .border_t_1()
-                    .border_color(theme::color(theme::BORDER))
+                    .border_color(theme::color(palette.border))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -149,11 +160,11 @@ impl BuzzDesktop {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::color(theme::ACCENT))
-                            .hover(|s| s.bg(theme::color(theme::ACCENT_HOVER)))
+                            .bg(theme::color(palette.accent))
+                            .hover(|s| s.bg(theme::color(palette.accent_hover)))
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(theme::color(theme::ACCENT_TEXT))
+                            .text_color(theme::color(palette.accent_text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -167,6 +178,7 @@ impl BuzzDesktop {
     }
 
     fn render_agents_panel_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let agents = self.agents.clone();
 
         div()
@@ -181,7 +193,7 @@ impl BuzzDesktop {
                 el.child(
                     div()
                         .text_xs()
-                        .text_color(theme::color(theme::TEXT_MUTED))
+                        .text_color(theme::color(palette.text_muted))
                         .child("Loading relay agents…"),
                 )
             })
@@ -189,15 +201,15 @@ impl BuzzDesktop {
                 el.child(
                     div()
                         .text_xs()
-                        .text_color(theme::color(theme::TEXT_MUTED))
+                        .text_color(theme::color(palette.text_muted))
                         .child("No agents advertised on this relay."),
                 )
             })
             .children(agents.into_iter().map(|agent| {
                 let status_color = match agent.status.to_ascii_lowercase().as_str() {
-                    "online" | "active" => theme::color(theme::SUCCESS),
-                    "busy" | "away" => theme::color(theme::WARNING),
-                    _ => theme::color(theme::TEXT_MUTED),
+                    "online" | "active" => theme::color(palette.success),
+                    "busy" | "away" => theme::color(palette.warning),
+                    _ => theme::color(palette.text_muted),
                 };
                 let subtitle = [
                     agent.model.clone(),
@@ -218,9 +230,9 @@ impl BuzzDesktop {
                 div()
                     .p_3()
                     .rounded_lg()
-                    .bg(theme::color(theme::BG_SURFACE))
+                    .bg(theme::color(palette.bg_surface))
                     .border_1()
-                    .border_color(theme::color(theme::BORDER))
+                    .border_color(theme::color(palette.border))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -239,7 +251,7 @@ impl BuzzDesktop {
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .text_color(theme::color(palette.text_primary))
                                             .child(name),
                                     ),
                             )
@@ -250,11 +262,11 @@ impl BuzzDesktop {
                                     .py(px(2.0))
                                     .rounded_md()
                                     .cursor_pointer()
-                                    .bg(theme::color(theme::ACCENT))
-                                    .hover(|s| s.bg(theme::color(theme::ACCENT_HOVER)))
+                                    .bg(theme::color(palette.accent))
+                                    .hover(|s| s.bg(theme::color(palette.accent_hover)))
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::color(theme::ACCENT_TEXT))
+                                    .text_color(theme::color(palette.accent_text))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, _, cx| {
@@ -268,7 +280,7 @@ impl BuzzDesktop {
                         el.child(
                             div()
                                 .text_xs()
-                                .text_color(theme::color(theme::TEXT_SECONDARY))
+                                .text_color(theme::color(palette.text_secondary))
                                 .child(subtitle),
                         )
                     })
@@ -279,9 +291,9 @@ impl BuzzDesktop {
                                     .px_2()
                                     .py(px(1.0))
                                     .rounded_sm()
-                                    .bg(theme::color(theme::BG_INPUT))
+                                    .bg(theme::color(palette.bg_input))
                                     .text_xs()
-                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                    .text_color(theme::color(palette.text_muted))
                                     .child(cap.clone())
                             }),
                         ))
@@ -290,6 +302,7 @@ impl BuzzDesktop {
     }
 
     fn render_search_panel_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let results = self.search_results.clone();
 
         div()
@@ -301,7 +314,7 @@ impl BuzzDesktop {
                 div()
                     .p_3()
                     .border_b_1()
-                    .border_color(theme::color(theme::BORDER))
+                    .border_color(theme::color(palette.border))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -313,11 +326,11 @@ impl BuzzDesktop {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::color(theme::ACCENT))
-                            .hover(|s| s.bg(theme::color(theme::ACCENT_HOVER)))
+                            .bg(theme::color(palette.accent))
+                            .hover(|s| s.bg(theme::color(palette.accent_hover)))
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(theme::color(theme::ACCENT_TEXT))
+                            .text_color(theme::color(palette.accent_text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -341,7 +354,7 @@ impl BuzzDesktop {
                         el.child(
                             div()
                                 .text_xs()
-                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .text_color(theme::color(palette.text_muted))
                                 .child("Searching…"),
                         )
                     })
@@ -349,7 +362,7 @@ impl BuzzDesktop {
                         el.child(
                             div()
                                 .text_xs()
-                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .text_color(theme::color(palette.text_muted))
                                 .child("Type a query and press Enter to search relay messages."),
                         )
                     })
@@ -370,8 +383,8 @@ impl BuzzDesktop {
                             .p_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::color(theme::BG_SURFACE))
-                            .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                            .bg(theme::color(palette.bg_surface))
+                            .hover(|s| s.bg(theme::color(palette.bg_surface_hover)))
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -392,17 +405,19 @@ impl BuzzDesktop {
                                     .child(
                                         div()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme::color(theme::ACCENT))
+                                            .text_color(theme::color(palette.accent))
                                             .child(format!("{author} · {channel_name}")),
                                     )
                                     .child(
-                                        div().text_color(theme::color(theme::TEXT_MUTED)).child(ts),
+                                        div()
+                                            .text_color(theme::color(palette.text_muted))
+                                            .child(ts),
                                     ),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme::color(theme::TEXT_PRIMARY))
+                                    .text_color(theme::color(palette.text_primary))
                                     .child(body),
                             )
                     })),

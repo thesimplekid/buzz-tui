@@ -9,27 +9,28 @@ use crate::theme;
 
 impl BuzzDesktop {
     pub fn render_workspace_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let active_ws_id = self.active_workspace_id().to_string();
         let sync_color = match self.sync_status {
-            Some(SyncStatus::Online) => theme::color(theme::SUCCESS),
-            Some(SyncStatus::Syncing | SyncStatus::Cached) => theme::color(theme::INFO),
-            Some(SyncStatus::Degraded) => theme::color(theme::WARNING),
-            Some(SyncStatus::Offline) => theme::color(theme::DANGER),
-            None => theme::color(theme::TEXT_MUTED),
+            Some(SyncStatus::Online) => theme::color(palette.success),
+            Some(SyncStatus::Syncing | SyncStatus::Cached) => theme::color(palette.info),
+            Some(SyncStatus::Degraded) => theme::color(palette.warning),
+            Some(SyncStatus::Offline) => theme::color(palette.danger),
+            None => theme::color(palette.text_muted),
         };
         let presence_color = match self.presence {
-            PresenceStatus::Online => theme::color(theme::SUCCESS),
-            PresenceStatus::Away => theme::color(theme::WARNING),
-            PresenceStatus::Offline => theme::color(theme::TEXT_MUTED),
+            PresenceStatus::Online => theme::color(palette.success),
+            PresenceStatus::Away => theme::color(palette.warning),
+            PresenceStatus::Offline => theme::color(palette.text_muted),
         };
         let workspaces = self.workspace_config.workspaces.clone();
 
         div()
             .w(px(60.0))
             .h_full()
-            .bg(theme::color(theme::BG_RAIL))
+            .bg(theme::color(palette.bg_rail))
             .border_r_1()
-            .border_color(theme::color(theme::BORDER))
+            .border_color(theme::color(palette.border))
             .py_3()
             .flex()
             .flex_col()
@@ -56,26 +57,26 @@ impl BuzzDesktop {
                             .text_sm()
                             .font_weight(FontWeight::BOLD)
                             .bg(if is_active {
-                                theme::color(theme::ACCENT)
+                                theme::color(palette.accent)
                             } else {
-                                theme::color(theme::BG_SURFACE)
+                                theme::color(palette.bg_surface)
                             })
                             .text_color(if is_active {
-                                theme::color(theme::ACCENT_TEXT)
+                                theme::color(palette.accent_text)
                             } else {
-                                theme::color(theme::TEXT_PRIMARY)
+                                theme::color(palette.text_primary)
                             })
                             .border_1()
                             .border_color(if is_active {
-                                theme::color(theme::ACCENT_HOVER)
+                                theme::color(palette.accent_hover)
                             } else {
-                                theme::color(theme::BORDER)
+                                theme::color(palette.border)
                             })
                             .hover(|s| {
                                 if is_active {
-                                    s.bg(theme::color(theme::ACCENT_HOVER))
+                                    s.bg(theme::color(palette.accent_hover))
                                 } else {
-                                    s.bg(theme::color(theme::BG_SURFACE_HOVER))
+                                    s.bg(theme::color(palette.bg_surface_hover))
                                 }
                             })
                             .on_mouse_down(
@@ -96,13 +97,13 @@ impl BuzzDesktop {
                             .items_center()
                             .justify_center()
                             .text_lg()
-                            .bg(theme::color(theme::BG_SIDEBAR))
+                            .bg(theme::color(palette.bg_sidebar))
                             .border_1()
-                            .border_color(theme::color(theme::BORDER))
-                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                            .border_color(theme::color(palette.border))
+                            .text_color(theme::color(palette.text_secondary))
                             .hover(|s| {
-                                s.bg(theme::color(theme::BG_SURFACE_HOVER))
-                                    .text_color(theme::color(theme::TEXT_PRIMARY))
+                                s.bg(theme::color(palette.bg_surface_hover))
+                                    .text_color(theme::color(palette.text_primary))
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -119,6 +120,31 @@ impl BuzzDesktop {
                     .flex_col()
                     .items_center()
                     .gap_3()
+                    .child(
+                        div()
+                            .id("theme-toggle-btn")
+                            .size(px(34.0))
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .bg(theme::color(palette.bg_surface))
+                            .hover(|s| s.bg(theme::color(palette.bg_surface_hover)))
+                            .border_1()
+                            .border_color(theme::color(palette.border))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_sm()
+                            .text_color(theme::color(palette.accent))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    let next = theme::toggle(cx);
+                                    this.banner_notice = Some(format!("Theme: {}", next.label()));
+                                    cx.notify();
+                                }),
+                            )
+                            .child(palette.mode.icon()),
+                    )
                     .child(div().size(px(10.0)).rounded_full().bg(sync_color))
                     .child(
                         div()
@@ -126,7 +152,7 @@ impl BuzzDesktop {
                             .size(px(34.0))
                             .rounded_full()
                             .cursor_pointer()
-                            .bg(theme::color(theme::BG_SURFACE))
+                            .bg(theme::color(palette.bg_surface))
                             .border_2()
                             .border_color(presence_color)
                             .flex()
@@ -134,8 +160,8 @@ impl BuzzDesktop {
                             .justify_center()
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(theme::color(theme::TEXT_PRIMARY))
-                            .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                            .text_color(theme::color(palette.text_primary))
+                            .hover(|s| s.bg(theme::color(palette.bg_surface_hover)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -148,6 +174,7 @@ impl BuzzDesktop {
     }
 
     pub fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let ws_name = self
             .active_workspace()
             .map(|ws| ws.name.clone())
@@ -162,6 +189,7 @@ impl BuzzDesktop {
         let grouped = group_channels(
             &self.channels,
             &self.starred_channel_ids,
+            &self.channel_sections,
             &filter_text,
             own_pk.as_deref(),
             &self.profiles,
@@ -171,9 +199,9 @@ impl BuzzDesktop {
         div()
             .w(px(268.0))
             .h_full()
-            .bg(theme::color(theme::BG_SIDEBAR))
+            .bg(theme::color(palette.bg_sidebar))
             .border_r_1()
-            .border_color(theme::color(theme::BORDER))
+            .border_color(theme::color(palette.border))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -182,7 +210,7 @@ impl BuzzDesktop {
                     .px_3()
                     .py_3()
                     .border_b_1()
-                    .border_color(theme::color(theme::BORDER))
+                    .border_color(theme::color(palette.border))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -200,13 +228,13 @@ impl BuzzDesktop {
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .text_color(theme::color(palette.text_primary))
                                             .child(ws_name),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme::color(theme::TEXT_MUTED))
+                                            .text_color(theme::color(palette.text_muted))
                                             .child(format!("{relay_host} · {sync_text}")),
                                     ),
                             )
@@ -217,10 +245,10 @@ impl BuzzDesktop {
                                     .py_1()
                                     .rounded_md()
                                     .cursor_pointer()
-                                    .bg(theme::color(theme::BG_SURFACE))
-                                    .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                                    .bg(theme::color(palette.bg_surface))
+                                    .hover(|s| s.bg(theme::color(palette.bg_surface_hover)))
                                     .text_xs()
-                                    .text_color(theme::color(theme::TEXT_SECONDARY))
+                                    .text_color(theme::color(palette.text_secondary))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, window, cx| {
@@ -246,14 +274,14 @@ impl BuzzDesktop {
                                     .text_center()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .bg(if is_conversations {
-                                        theme::color(theme::BG_SURFACE_ACTIVE)
+                                        theme::color(palette.bg_surface_active)
                                     } else {
-                                        theme::color(theme::BG_INPUT)
+                                        theme::color(palette.bg_input)
                                     })
                                     .text_color(if is_conversations {
-                                        theme::color(theme::TEXT_PRIMARY)
+                                        theme::color(palette.text_primary)
                                     } else {
-                                        theme::color(theme::TEXT_MUTED)
+                                        theme::color(palette.text_muted)
                                     })
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -278,14 +306,14 @@ impl BuzzDesktop {
                                     .text_center()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .bg(if !is_conversations {
-                                        theme::color(theme::BG_SURFACE_ACTIVE)
+                                        theme::color(palette.bg_surface_active)
                                     } else {
-                                        theme::color(theme::BG_INPUT)
+                                        theme::color(palette.bg_input)
                                     })
                                     .text_color(if !is_conversations {
-                                        theme::color(theme::TEXT_PRIMARY)
+                                        theme::color(palette.text_primary)
                                     } else {
-                                        theme::color(theme::TEXT_MUTED)
+                                        theme::color(palette.text_muted)
                                     })
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -313,18 +341,27 @@ impl BuzzDesktop {
                     .gap_3()
                     .when(!grouped.starred.is_empty(), |el| {
                         el.child(self.render_channel_section(
-                            "STARRED",
+                            "STARRED".to_string(),
                             &grouped.starred,
                             None,
                             !is_conversations,
                             cx,
                         ))
                     })
+                    .children(grouped.custom_sections.iter().map(|section| {
+                        self.render_channel_section(
+                            section.name.to_ascii_uppercase(),
+                            &section.channels,
+                            None,
+                            !is_conversations,
+                            cx,
+                        )
+                    }))
                     .child(self.render_channel_section(
                         if is_conversations {
-                            "CHANNELS"
+                            "CHANNELS".to_string()
                         } else {
-                            "OPEN CHANNELS"
+                            "OPEN CHANNELS".to_string()
                         },
                         &grouped.channels,
                         is_conversations.then_some(ActiveModal::CreateChannel),
@@ -333,7 +370,7 @@ impl BuzzDesktop {
                     ))
                     .when(is_conversations, |el| {
                         el.child(self.render_channel_section(
-                            "DIRECT MESSAGES",
+                            "DIRECT MESSAGES".to_string(),
                             &grouped.direct_messages,
                             Some(ActiveModal::NewDm),
                             false,
@@ -346,12 +383,12 @@ impl BuzzDesktop {
                     .px_3()
                     .py_2()
                     .border_t_1()
-                    .border_color(theme::color(theme::BORDER))
+                    .border_color(theme::color(palette.border))
                     .flex()
                     .items_center()
                     .justify_between()
                     .text_xs()
-                    .text_color(theme::color(theme::TEXT_MUTED))
+                    .text_color(theme::color(palette.text_muted))
                     .child(self.own_npub_short())
                     .child(self.presence.as_str()),
             )
@@ -359,14 +396,16 @@ impl BuzzDesktop {
 
     fn render_channel_section(
         &self,
-        title: &'static str,
+        title: String,
         items: &[Channel],
         add_modal: Option<ActiveModal>,
         show_join: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let palette = theme::current(cx);
         let active_id = self.active_channel_id.clone();
         let own_pk = self.own_pubkey_hex();
+        let add_id = SharedString::from(format!("add-{title}"));
 
         div()
             .flex()
@@ -382,21 +421,21 @@ impl BuzzDesktop {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::color(theme::TEXT_MUTED))
+                            .text_color(theme::color(palette.text_muted))
                             .child(title),
                     )
                     .when_some(add_modal, |el, modal| {
                         el.child(
                             div()
-                                .id(SharedString::from(format!("add-{title}")))
+                                .id(add_id)
                                 .px_1()
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .text_xs()
-                                .text_color(theme::color(theme::TEXT_SECONDARY))
+                                .text_color(theme::color(palette.text_secondary))
                                 .hover(|s| {
-                                    s.bg(theme::color(theme::BG_SURFACE_HOVER))
-                                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                                    s.bg(theme::color(palette.bg_surface_hover))
+                                        .text_color(theme::color(palette.text_primary))
                                 })
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -414,7 +453,7 @@ impl BuzzDesktop {
                         .px_2()
                         .py_1()
                         .text_xs()
-                        .text_color(theme::color(theme::TEXT_MUTED))
+                        .text_color(theme::color(palette.text_muted))
                         .child("None"),
                 )
             })
@@ -426,6 +465,8 @@ impl BuzzDesktop {
                 let starred = self.starred_channel_ids.contains(&id);
                 let prefix = if channel.kind == ConversationKind::DirectMessage {
                     "@"
+                } else if channel.channel_type.eq_ignore_ascii_case("forum") {
+                    "▤"
                 } else if channel.visibility.eq_ignore_ascii_case("private") {
                     "🔒"
                 } else {
@@ -447,15 +488,15 @@ impl BuzzDesktop {
                     .justify_between()
                     .gap_2()
                     .bg(if is_active {
-                        theme::color(theme::BG_SURFACE_ACTIVE)
+                        theme::color(palette.bg_surface_active)
                     } else {
-                        theme::color(theme::BG_SIDEBAR)
+                        theme::color(palette.bg_sidebar)
                     })
                     .hover(|s| {
                         if is_active {
-                            s.bg(theme::color(theme::BG_SURFACE_ACTIVE))
+                            s.bg(theme::color(palette.bg_surface_active))
                         } else {
-                            s.bg(theme::color(theme::BG_SURFACE))
+                            s.bg(theme::color(palette.bg_surface))
                         }
                     })
                     .on_mouse_down(
@@ -474,9 +515,9 @@ impl BuzzDesktop {
                                 div()
                                     .text_xs()
                                     .text_color(if is_active {
-                                        theme::color(theme::ACCENT)
+                                        theme::color(palette.accent)
                                     } else {
-                                        theme::color(theme::TEXT_MUTED)
+                                        theme::color(palette.text_muted)
                                     })
                                     .child(prefix),
                             )
@@ -489,11 +530,11 @@ impl BuzzDesktop {
                                         FontWeight::NORMAL
                                     })
                                     .text_color(if muted {
-                                        theme::color(theme::TEXT_MUTED)
+                                        theme::color(palette.text_muted)
                                     } else if is_active || unread > 0 {
-                                        theme::color(theme::TEXT_PRIMARY)
+                                        theme::color(palette.text_primary)
                                     } else {
-                                        theme::color(theme::TEXT_SECONDARY)
+                                        theme::color(palette.text_secondary)
                                     })
                                     .child(label),
                             ),
@@ -510,10 +551,10 @@ impl BuzzDesktop {
                                         .px_2()
                                         .py(px(1.0))
                                         .rounded_sm()
-                                        .bg(theme::color(theme::ACCENT))
+                                        .bg(theme::color(palette.accent))
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme::color(theme::ACCENT_TEXT))
+                                        .text_color(theme::color(palette.accent_text))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(move |this, _, _, cx| {
@@ -528,10 +569,10 @@ impl BuzzDesktop {
                                     div()
                                         .px_1()
                                         .rounded_full()
-                                        .bg(theme::color(theme::ACCENT))
+                                        .bg(theme::color(palette.accent))
                                         .text_xs()
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(theme::color(theme::ACCENT_TEXT))
+                                        .text_color(theme::color(palette.accent_text))
                                         .child(unread.to_string()),
                                 )
                             })
@@ -542,9 +583,9 @@ impl BuzzDesktop {
                                         .px_1()
                                         .text_xs()
                                         .text_color(if starred {
-                                            theme::color(theme::ACCENT)
+                                            theme::color(palette.accent)
                                         } else {
-                                            theme::color(theme::TEXT_MUTED)
+                                            theme::color(palette.text_muted)
                                         })
                                         .on_mouse_down(
                                             MouseButton::Left,

@@ -4,9 +4,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use buzz_app_core::cli::BuzzCli;
 use buzz_app_core::client::{
-    timeline_profile_pubkeys, Channel, ChannelMember, ChannelPreferenceKind, ConversationKind,
-    CreateChannelOptions, Message, PresenceStatus, Reaction, RelayAgentInfo, ThreadSummary,
-    UserProfile, WindowCursor,
+    timeline_profile_pubkeys, Channel, ChannelMember, ChannelPreferenceKind, ChannelSections,
+    ConversationKind, CreateChannelOptions, Message, PresenceStatus, Reaction, RelayAgentInfo,
+    ThreadSummary, UserProfile, WindowCursor,
 };
 use buzz_app_core::identity::IdentityStore;
 use buzz_app_core::live::{LiveChannelTarget, LiveEvent, LiveWorkspaceTarget};
@@ -24,7 +24,10 @@ use nostr::Keys;
 
 use crate::onboarding::{OnboardingCompleted, OnboardingView};
 use crate::runtime::{DesktopRuntime, RuntimeCommand, RuntimeEvent, WorkspaceCredentials};
-use crate::state::{channel_display_name, format_pubkey_label, merge_messages_sorted};
+use crate::state::{
+    active_mention_query, apply_mention_completion, channel_display_name, format_pubkey_label,
+    merge_messages_sorted,
+};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme;
 
@@ -67,6 +70,7 @@ pub enum ActiveModal {
     CreateChannel,
     NewDm,
     AddWorkspace,
+    AttachFile,
 }
 
 #[derive(Clone, Debug)]
@@ -96,6 +100,7 @@ pub struct BuzzDesktop {
     pub active_channel_members: Vec<ChannelMember>,
     pub starred_channel_ids: BTreeSet<String>,
     pub muted_channel_ids: BTreeSet<String>,
+    pub channel_sections: ChannelSections,
     pub unread_counts: BTreeMap<String, u64>,
     pub sidebar_filter: Entity<TextInput>,
 
@@ -108,6 +113,9 @@ pub struct BuzzDesktop {
     pub loading_older: bool,
     pub typing_users: BTreeMap<String, Instant>,
     pub composer: Entity<TextInput>,
+    pub editing_message_id: Option<String>,
+    pub pending_mention_pubkeys: BTreeMap<String, String>,
+    pub pending_attachments: Vec<String>,
 
     // Right panel state
     pub right_panel: RightPanel,
@@ -131,6 +139,7 @@ pub struct BuzzDesktop {
     pub new_dm_input: Entity<TextInput>,
     pub new_workspace_name: Entity<TextInput>,
     pub new_workspace_relay: Entity<TextInput>,
+    pub attach_file_input: Entity<TextInput>,
 
     // Shared caches & status
     pub profiles: BTreeMap<String, UserProfile>,
@@ -183,6 +192,8 @@ impl BuzzDesktop {
         let new_dm_input = cx.new(|cx| TextInput::new("npub1... or hex pubkey", cx));
         let new_workspace_name = cx.new(|cx| TextInput::new("e.g. team-buzz", cx));
         let new_workspace_relay = cx.new(|cx| TextInput::new("https://buzz.example.com", cx));
+        let attach_file_input =
+            cx.new(|cx| TextInput::new("/path/to/file.png (uploaded via Blossom)", cx));
 
         let mut subscriptions = Vec::new();
 
@@ -202,12 +213,19 @@ impl BuzzDesktop {
                 this.send_channel_message(content.clone(), cx);
             }
             TextInputEvent::Changed(content) => {
-                this.save_active_draft(content);
+                if this.editing_message_id.is_none() {
+                    this.save_active_draft(content);
+                }
                 if !content.trim().is_empty() {
                     this.notify_typing(None);
                 }
+                cx.notify();
             }
-            TextInputEvent::Escape => {}
+            TextInputEvent::Escape => {
+                if this.editing_message_id.is_some() {
+                    this.cancel_edit(cx);
+                }
+            }
         }));
 
         subscriptions.push(
@@ -285,6 +303,14 @@ impl BuzzDesktop {
             }),
         );
 
+        subscriptions.push(
+            cx.subscribe(&attach_file_input, |this, _, event, cx| match event {
+                TextInputEvent::Submit(_) => this.submit_attach_file(cx),
+                TextInputEvent::Escape => this.close_modal(cx),
+                TextInputEvent::Changed(_) => {}
+            }),
+        );
+
         let onboarding = if bootstrap.private_key.is_none() {
             let view = cx.new(|cx| {
                 OnboardingView::new(
@@ -335,6 +361,7 @@ impl BuzzDesktop {
             active_channel_members: Vec::new(),
             starred_channel_ids: BTreeSet::new(),
             muted_channel_ids: BTreeSet::new(),
+            channel_sections: ChannelSections::default(),
             unread_counts: BTreeMap::new(),
             sidebar_filter,
             messages: Vec::new(),
@@ -345,6 +372,9 @@ impl BuzzDesktop {
             loading_older: false,
             typing_users: BTreeMap::new(),
             composer,
+            editing_message_id: None,
+            pending_mention_pubkeys: BTreeMap::new(),
+            pending_attachments: Vec::new(),
             right_panel: RightPanel::None,
             active_thread_root_id: None,
             thread_messages: Vec::new(),
@@ -364,6 +394,7 @@ impl BuzzDesktop {
             new_dm_input,
             new_workspace_name,
             new_workspace_relay,
+            attach_file_input,
             profiles: BTreeMap::new(),
             sync_status: None,
             presence: PresenceStatus::Online,
@@ -555,6 +586,9 @@ impl BuzzDesktop {
             self.active_thread_root_id = None;
             self.thread_messages.clear();
         }
+        self.editing_message_id = None;
+        self.pending_mention_pubkeys.clear();
+        self.pending_attachments.clear();
         self.unread_counts.remove(&channel_id);
 
         let draft = self.load_draft_for(&channel_id).unwrap_or_default();
@@ -673,17 +707,36 @@ impl BuzzDesktop {
 
     pub fn send_channel_message(&mut self, content: String, cx: &mut Context<Self>) {
         let trimmed = content.trim().to_string();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() && self.pending_attachments.is_empty() {
             return;
         }
         let (Some(creds), Some(channel_id)) = (self.credentials(), self.active_channel_id.clone())
         else {
             return;
         };
+        if let Some(event_id) = self.editing_message_id.take() {
+            self.composer.update(cx, |input, cx| input.clear(cx));
+            self.runtime.send(RuntimeCommand::EditMessage {
+                creds,
+                channel_id,
+                event_id,
+                content: trimmed,
+            });
+            cx.notify();
+            return;
+        }
         let channel_type = self
             .active_channel()
             .map(|c| c.channel_type.clone())
             .unwrap_or_else(|| "stream".to_string());
+        let mention_pubkeys: Vec<String> = self
+            .pending_mention_pubkeys
+            .iter()
+            .filter(|(label, _)| trimmed.contains(&format!("@{label}")))
+            .map(|(_, pk)| pk.clone())
+            .collect();
+        let files = std::mem::take(&mut self.pending_attachments);
+        self.pending_mention_pubkeys.clear();
         self.composer.update(cx, |input, cx| input.clear(cx));
         self.save_active_draft("");
         self.runtime.send(RuntimeCommand::SendMessage {
@@ -691,9 +744,116 @@ impl BuzzDesktop {
             channel_id,
             channel_type,
             content: trimmed,
+            mention_pubkeys,
+            files,
             reply_to: None,
         });
         cx.notify();
+    }
+
+    pub fn begin_edit_message(
+        &mut self,
+        event_id: String,
+        content: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_message_id = Some(event_id);
+        self.composer.update(cx, |input, cx| {
+            input.set_text(content, cx);
+        });
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.editing_message_id = None;
+        let draft = self
+            .active_channel_id
+            .clone()
+            .and_then(|id| self.load_draft_for(&id))
+            .unwrap_or_default();
+        self.composer
+            .update(cx, |input, cx| input.set_text(draft, cx));
+        cx.notify();
+    }
+
+    pub fn vote_message(
+        &mut self,
+        event_id: String,
+        direction: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(creds) = self.credentials() else {
+            return;
+        };
+        self.runtime.send(RuntimeCommand::VoteMessage {
+            creds,
+            event_id,
+            direction,
+        });
+        cx.notify();
+    }
+
+    pub fn mention_candidates(&self, cx: &App) -> Vec<(String, String)> {
+        let text = self.composer.read(cx).text();
+        let Some((_, query)) = active_mention_query(text) else {
+            return Vec::new();
+        };
+        let needle = query.to_ascii_lowercase();
+        let own_pk = self.own_pubkey_hex();
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for agent in &self.agents {
+            let label = if agent.name.trim().is_empty() {
+                format_pubkey_label(&agent.pubkey, &self.profiles)
+            } else {
+                agent.name.clone()
+            };
+            if (needle.is_empty() || label.to_ascii_lowercase().contains(&needle))
+                && seen.insert(agent.pubkey.clone())
+            {
+                out.push((label, agent.pubkey.clone()));
+            }
+        }
+        for pk in self.profiles.keys() {
+            if own_pk.as_deref() == Some(pk.as_str()) {
+                continue;
+            }
+            let label = format_pubkey_label(pk, &self.profiles);
+            if (needle.is_empty() || label.to_ascii_lowercase().contains(&needle))
+                && seen.insert(pk.clone())
+            {
+                out.push((label, pk.clone()));
+            }
+        }
+        out.truncate(6);
+        out
+    }
+
+    pub fn apply_mention(&mut self, label: String, pubkey: String, cx: &mut Context<Self>) {
+        let updated = apply_mention_completion(self.composer.read(cx).text(), &label);
+        self.pending_mention_pubkeys.insert(label, pubkey);
+        self.composer
+            .update(cx, |input, cx| input.set_text(updated.clone(), cx));
+        self.save_active_draft(&updated);
+        cx.notify();
+    }
+
+    pub fn submit_attach_file(&mut self, cx: &mut Context<Self>) {
+        let path = self.attach_file_input.read(cx).text().trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        if !std::path::Path::new(&path).is_file() {
+            self.banner_error = Some(format!("File not found: {path}"));
+            cx.notify();
+            return;
+        }
+        if !self.pending_attachments.contains(&path) {
+            self.pending_attachments.push(path);
+        }
+        self.close_modal(cx);
     }
 
     pub fn send_thread_reply(&mut self, content: String, cx: &mut Context<Self>) {
@@ -718,6 +878,8 @@ impl BuzzDesktop {
             channel_id,
             channel_type,
             content: trimmed,
+            mention_pubkeys: Vec::new(),
+            files: Vec::new(),
             reply_to: Some(root_id),
         });
         cx.notify();
@@ -936,6 +1098,10 @@ impl BuzzDesktop {
                 self.new_workspace_name.update(cx, |i, cx| i.clear(cx));
                 self.new_workspace_relay.update(cx, |i, cx| i.clear(cx));
                 window.focus(&self.new_workspace_name.focus_handle(cx), cx);
+            }
+            ActiveModal::AttachFile => {
+                self.attach_file_input.update(cx, |i, cx| i.clear(cx));
+                window.focus(&self.attach_file_input.focus_handle(cx), cx);
             }
             ActiveModal::None => {}
         }
@@ -1223,6 +1389,9 @@ impl BuzzDesktop {
                         if let Some(muted) = data.muted_channel_ids {
                             self.muted_channel_ids = muted;
                         }
+                        if let Some(sections) = data.channel_sections {
+                            self.channel_sections = sections;
+                        }
                         if let Some(unreads) = data.unread_counts {
                             self.unread_counts = unreads;
                             if let Some(active_id) = &self.active_channel_id {
@@ -1329,6 +1498,31 @@ impl BuzzDesktop {
                 }
                 Err(error) => {
                     self.banner_error = Some(format!("Send failed: {error}"));
+                }
+            },
+            RuntimeEvent::MessageEdited {
+                channel_id,
+                event_id,
+                content,
+                result,
+            } => match result {
+                Ok(()) => {
+                    if self.active_channel_id.as_deref() == Some(channel_id.as_str()) {
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or_default();
+                        for list in [&mut self.messages, &mut self.thread_messages] {
+                            if let Some(msg) = list.iter_mut().find(|m| m.id == event_id) {
+                                msg.content = content.clone();
+                                msg.edited_at = Some(now);
+                            }
+                        }
+                    }
+                    self.banner_notice = Some("Message updated".to_string());
+                }
+                Err(error) => {
+                    self.banner_error = Some(format!("Edit failed: {error}"));
                 }
             },
             RuntimeEvent::MessageDeleted {
@@ -1491,11 +1685,12 @@ impl Render for BuzzDesktop {
                 .into_any_element();
         }
 
+        let palette = theme::current(cx);
         div()
             .id("buzz-desktop-root")
             .size_full()
-            .bg(theme::color(theme::BG_MAIN))
-            .text_color(theme::color(theme::TEXT_PRIMARY))
+            .bg(theme::color(palette.bg_main))
+            .text_color(theme::color(palette.text_primary))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &OpenQuickSwitcher, window, cx| {
                 this.open_modal(ActiveModal::QuickSwitcher, window, cx);

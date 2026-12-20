@@ -53,7 +53,20 @@ pub enum RuntimeCommand {
         channel_id: String,
         channel_type: String,
         content: String,
+        mention_pubkeys: Vec<String>,
+        files: Vec<String>,
         reply_to: Option<String>,
+    },
+    EditMessage {
+        creds: WorkspaceCredentials,
+        channel_id: String,
+        event_id: String,
+        content: String,
+    },
+    VoteMessage {
+        creds: WorkspaceCredentials,
+        event_id: String,
+        direction: &'static str,
     },
     DeleteMessage {
         creds: WorkspaceCredentials,
@@ -125,6 +138,12 @@ pub enum RuntimeEvent {
     MessageSent {
         channel_id: String,
         reply_to: Option<String>,
+        result: Result<(), String>,
+    },
+    MessageEdited {
+        channel_id: String,
+        event_id: String,
+        content: String,
         result: Result<(), String>,
     },
     MessageDeleted {
@@ -349,23 +368,41 @@ async fn run_actor(
                         channel_id,
                         channel_type,
                         content,
+                        mention_pubkeys,
+                        files,
                         reply_to,
                     } => {
                         let tx = event_tx.clone();
                         tokio::spawn(async move {
                             let result = match build_client(&creds) {
                                 Ok(client) => {
-                                    let surface = ChannelMessageSurface::from_channel_type(&channel_type);
-                                    client
-                                        .send_channel_message(
-                                            &channel_id,
-                                            surface,
-                                            &content,
-                                            &[],
-                                            reply_to.as_deref(),
-                                        )
-                                        .await
-                                        .map_err(|error| error.to_string())
+                                    let surface =
+                                        ChannelMessageSurface::from_channel_type(&channel_type);
+                                    if files.is_empty() {
+                                        client
+                                            .send_channel_message(
+                                                &channel_id,
+                                                surface,
+                                                &content,
+                                                &mention_pubkeys,
+                                                reply_to.as_deref(),
+                                            )
+                                            .await
+                                            .map_err(|error| error.to_string())
+                                    } else {
+                                        client
+                                            .send_channel_message_with_files(
+                                                &channel_id,
+                                                surface,
+                                                &content,
+                                                &mention_pubkeys,
+                                                reply_to.as_deref(),
+                                                &files,
+                                            )
+                                            .await
+                                            .map(|_| ())
+                                            .map_err(|error| error.to_string())
+                                    }
                                 }
                                 Err(error) => Err(error),
                             };
@@ -376,6 +413,62 @@ async fn run_actor(
                                     result,
                                 })
                                 .await;
+                        });
+                    }
+                    RuntimeCommand::EditMessage {
+                        creds,
+                        channel_id,
+                        event_id,
+                        content,
+                    } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            let result = match build_client(&creds) {
+                                Ok(client) => client
+                                    .edit_message(&event_id, &content)
+                                    .await
+                                    .map_err(|error| error.to_string()),
+                                Err(error) => Err(error),
+                            };
+                            let _ = tx
+                                .send(RuntimeEvent::MessageEdited {
+                                    channel_id,
+                                    event_id,
+                                    content,
+                                    result,
+                                })
+                                .await;
+                        });
+                    }
+                    RuntimeCommand::VoteMessage {
+                        creds,
+                        event_id,
+                        direction,
+                    } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => match client.vote_message(&event_id, direction).await
+                                {
+                                    Ok(_) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Notice(format!(
+                                                "Recorded {direction}vote"
+                                            )))
+                                            .await;
+                                    }
+                                    Err(error) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Error(format!(
+                                                "Vote failed: {error}"
+                                            )))
+                                            .await;
+                                    }
+                                },
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
                         });
                     }
                     RuntimeCommand::DeleteMessage {

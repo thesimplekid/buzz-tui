@@ -7,11 +7,13 @@ use crate::theme;
 
 impl BuzzDesktop {
     pub fn render_modal_overlay(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let card = match self.modal {
             ActiveModal::QuickSwitcher => self.render_quick_switcher_modal(cx).into_any_element(),
             ActiveModal::CreateChannel => self.render_create_channel_modal(cx).into_any_element(),
             ActiveModal::NewDm => self.render_new_dm_modal(cx).into_any_element(),
             ActiveModal::AddWorkspace => self.render_add_workspace_modal(cx).into_any_element(),
+            ActiveModal::AttachFile => self.render_attach_file_modal(cx).into_any_element(),
             ActiveModal::None => div().into_any_element(),
         };
 
@@ -19,7 +21,7 @@ impl BuzzDesktop {
             .id("modal-backdrop")
             .absolute()
             .inset_0()
-            .bg(theme::color(theme::BG_MODAL_BACKDROP).opacity(0.72))
+            .bg(theme::color(palette.bg_modal_backdrop).opacity(0.72))
             .flex()
             .items_center()
             .justify_center()
@@ -39,6 +41,7 @@ impl BuzzDesktop {
     }
 
     fn render_quick_switcher_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let query = self
             .quick_switcher_input
             .read(cx)
@@ -62,9 +65,9 @@ impl BuzzDesktop {
 
         div()
             .w(px(500.0))
-            .bg(theme::color(theme::BG_SIDEBAR))
+            .bg(theme::color(palette.bg_sidebar))
             .border_1()
-            .border_color(theme::color(theme::BORDER_STRONG))
+            .border_color(theme::color(palette.border_strong))
             .rounded_xl()
             .p_4()
             .flex()
@@ -74,7 +77,7 @@ impl BuzzDesktop {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(theme::color(theme::TEXT_PRIMARY))
+                    .text_color(theme::color(palette.text_primary))
                     .child("Quick Switcher"),
             )
             .child(self.quick_switcher_input.clone())
@@ -91,7 +94,7 @@ impl BuzzDesktop {
                             div()
                                 .py_3()
                                 .text_xs()
-                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .text_color(theme::color(palette.text_muted))
                                 .child("No matching channels."),
                         )
                     })
@@ -111,7 +114,7 @@ impl BuzzDesktop {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                            .hover(|s| s.bg(theme::color(palette.bg_surface_hover)))
                             .flex()
                             .items_center()
                             .gap_2()
@@ -125,13 +128,13 @@ impl BuzzDesktop {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme::color(theme::ACCENT))
+                                    .text_color(theme::color(palette.accent))
                                     .child(prefix),
                             )
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(theme::color(theme::TEXT_PRIMARY))
+                                    .text_color(theme::color(palette.text_primary))
                                     .child(label),
                             )
                     })),
@@ -139,14 +142,15 @@ impl BuzzDesktop {
     }
 
     fn render_create_channel_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let is_private = self.create_channel_is_private;
         let is_forum = self.create_channel_is_forum;
 
         div()
             .w(px(460.0))
-            .bg(theme::color(theme::BG_SIDEBAR))
+            .bg(theme::color(palette.bg_sidebar))
             .border_1()
-            .border_color(theme::color(theme::BORDER_STRONG))
+            .border_color(theme::color(palette.border_strong))
             .rounded_xl()
             .p_5()
             .flex()
@@ -156,7 +160,7 @@ impl BuzzDesktop {
                 div()
                     .text_base()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(theme::color(theme::TEXT_PRIMARY))
+                    .text_color(theme::color(palette.text_primary))
                     .child("Create Channel"),
             )
             .child(
@@ -167,7 +171,7 @@ impl BuzzDesktop {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                            .text_color(theme::color(palette.text_secondary))
                             .child("Channel Name"),
                     )
                     .child(self.create_channel_name.clone()),
@@ -180,7 +184,7 @@ impl BuzzDesktop {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                            .text_color(theme::color(palette.text_secondary))
                             .child("Description"),
                     )
                     .child(self.create_channel_desc.clone()),
@@ -200,17 +204,17 @@ impl BuzzDesktop {
                             .text_xs()
                             .text_center()
                             .bg(if is_private {
-                                theme::color(theme::ACCENT_SOFT)
+                                theme::color(palette.accent_soft)
                             } else {
-                                theme::color(theme::BG_SURFACE)
+                                theme::color(palette.bg_surface)
                             })
                             .border_1()
                             .border_color(if is_private {
-                                theme::color(theme::ACCENT)
+                                theme::color(palette.accent)
                             } else {
-                                theme::color(theme::BORDER)
+                                theme::color(palette.border)
                             })
-                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                            .text_color(theme::color(palette.text_primary))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -236,17 +240,17 @@ impl BuzzDesktop {
                             .text_xs()
                             .text_center()
                             .bg(if is_forum {
-                                theme::color(theme::ACCENT_SOFT)
+                                theme::color(palette.accent_soft)
                             } else {
-                                theme::color(theme::BG_SURFACE)
+                                theme::color(palette.bg_surface)
                             })
                             .border_1()
                             .border_color(if is_forum {
-                                theme::color(theme::ACCENT)
+                                theme::color(palette.accent)
                             } else {
-                                theme::color(theme::BORDER)
+                                theme::color(palette.border)
                             })
-                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                            .text_color(theme::color(palette.text_primary))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -274,9 +278,9 @@ impl BuzzDesktop {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::color(theme::BG_SURFACE))
+                            .bg(theme::color(palette.bg_surface))
                             .text_xs()
-                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                            .text_color(theme::color(palette.text_secondary))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -292,11 +296,11 @@ impl BuzzDesktop {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::color(theme::ACCENT))
-                            .hover(|s| s.bg(theme::color(theme::ACCENT_HOVER)))
+                            .bg(theme::color(palette.accent))
+                            .hover(|s| s.bg(theme::color(palette.accent_hover)))
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(theme::color(theme::ACCENT_TEXT))
+                            .text_color(theme::color(palette.accent_text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -309,6 +313,7 @@ impl BuzzDesktop {
     }
 
     fn render_new_dm_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let own_pk = self.own_pubkey_hex();
         let quick_people: Vec<(String, String)> = self
             .profiles
@@ -320,9 +325,9 @@ impl BuzzDesktop {
 
         div()
             .w(px(460.0))
-            .bg(theme::color(theme::BG_SIDEBAR))
+            .bg(theme::color(palette.bg_sidebar))
             .border_1()
-            .border_color(theme::color(theme::BORDER_STRONG))
+            .border_color(theme::color(palette.border_strong))
             .rounded_xl()
             .p_5()
             .flex()
@@ -332,7 +337,7 @@ impl BuzzDesktop {
                 div()
                     .text_base()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(theme::color(theme::TEXT_PRIMARY))
+                    .text_color(theme::color(palette.text_primary))
                     .child("New Direct Message"),
             )
             .child(self.new_dm_input.clone())
@@ -345,7 +350,7 @@ impl BuzzDesktop {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .text_color(theme::color(palette.text_muted))
                                 .child("People in this workspace"),
                         )
                         .children(quick_people.into_iter().map(|(pk, label)| {
@@ -355,9 +360,9 @@ impl BuzzDesktop {
                                 .py_1()
                                 .rounded_md()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                                .hover(|s| s.bg(theme::color(palette.bg_surface_hover)))
                                 .text_sm()
-                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                                .text_color(theme::color(palette.text_primary))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _, cx| {
@@ -381,9 +386,9 @@ impl BuzzDesktop {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::color(theme::BG_SURFACE))
+                            .bg(theme::color(palette.bg_surface))
                             .text_xs()
-                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                            .text_color(theme::color(palette.text_secondary))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.close_modal(cx)),
@@ -397,11 +402,11 @@ impl BuzzDesktop {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::color(theme::ACCENT))
-                            .hover(|s| s.bg(theme::color(theme::ACCENT_HOVER)))
+                            .bg(theme::color(palette.accent))
+                            .hover(|s| s.bg(theme::color(palette.accent_hover)))
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(theme::color(theme::ACCENT_TEXT))
+                            .text_color(theme::color(palette.accent_text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.submit_new_dm(cx)),
@@ -412,11 +417,13 @@ impl BuzzDesktop {
     }
 
     fn render_add_workspace_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
+
         div()
             .w(px(460.0))
-            .bg(theme::color(theme::BG_SIDEBAR))
+            .bg(theme::color(palette.bg_sidebar))
             .border_1()
-            .border_color(theme::color(theme::BORDER_STRONG))
+            .border_color(theme::color(palette.border_strong))
             .rounded_xl()
             .p_5()
             .flex()
@@ -426,7 +433,7 @@ impl BuzzDesktop {
                 div()
                     .text_base()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(theme::color(theme::TEXT_PRIMARY))
+                    .text_color(theme::color(palette.text_primary))
                     .child("Add Workspace"),
             )
             .child(
@@ -437,7 +444,7 @@ impl BuzzDesktop {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                            .text_color(theme::color(palette.text_secondary))
                             .child("Workspace Name"),
                     )
                     .child(self.new_workspace_name.clone()),
@@ -450,7 +457,7 @@ impl BuzzDesktop {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                            .text_color(theme::color(palette.text_secondary))
                             .child("Relay URL"),
                     )
                     .child(self.new_workspace_relay.clone()),
@@ -468,9 +475,9 @@ impl BuzzDesktop {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::color(theme::BG_SURFACE))
+                            .bg(theme::color(palette.bg_surface))
                             .text_xs()
-                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                            .text_color(theme::color(palette.text_secondary))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.close_modal(cx)),
@@ -484,16 +491,86 @@ impl BuzzDesktop {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::color(theme::ACCENT))
-                            .hover(|s| s.bg(theme::color(theme::ACCENT_HOVER)))
+                            .bg(theme::color(palette.accent))
+                            .hover(|s| s.bg(theme::color(palette.accent_hover)))
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(theme::color(theme::ACCENT_TEXT))
+                            .text_color(theme::color(palette.accent_text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.submit_add_workspace(cx)),
                             )
                             .child("Add & Switch"),
+                    ),
+            )
+    }
+
+    fn render_attach_file_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
+
+        div()
+            .w(px(460.0))
+            .bg(theme::color(palette.bg_sidebar))
+            .border_1()
+            .border_color(theme::color(palette.border_strong))
+            .rounded_xl()
+            .p_5()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme::color(palette.text_primary))
+                    .child("Attach File (Blossom Upload)"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::color(palette.text_muted))
+                    .child("Enter a local file path to upload alongside your next message."),
+            )
+            .child(self.attach_file_input.clone())
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .pt_2()
+                    .child(
+                        div()
+                            .id("cancel-attach")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(theme::color(palette.bg_surface))
+                            .text_xs()
+                            .text_color(theme::color(palette.text_secondary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.close_modal(cx)),
+                            )
+                            .child("Cancel"),
+                    )
+                    .child(
+                        div()
+                            .id("submit-attach")
+                            .px_4()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(theme::color(palette.accent))
+                            .hover(|s| s.bg(theme::color(palette.accent_hover)))
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::color(palette.accent_text))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.submit_attach_file(cx)),
+                            )
+                            .child("Attach"),
                     ),
             )
     }

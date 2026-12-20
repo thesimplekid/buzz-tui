@@ -1,35 +1,168 @@
-use gpui::{rgb, Rgba};
+use gpui::{rgb, App, Global, Rgba};
 
-pub const BG_RAIL: u32 = 0x0E1117;
-pub const BG_SIDEBAR: u32 = 0x151922;
-pub const BG_MAIN: u32 = 0x1A1F2B;
-pub const BG_PANEL: u32 = 0x161B25;
-pub const BG_SURFACE: u32 = 0x222838;
-pub const BG_SURFACE_HOVER: u32 = 0x2A3245;
-pub const BG_SURFACE_ACTIVE: u32 = 0x323C54;
-pub const BG_INPUT: u32 = 0x131720;
-pub const BG_CODE: u32 = 0x11151D;
-pub const BG_MODAL_BACKDROP: u32 = 0x080A0E;
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ThemeMode {
+    #[default]
+    Macchiato,
+    Latte,
+}
 
-pub const BORDER: u32 = 0x2A3142;
-pub const BORDER_STRONG: u32 = 0x3B455E;
+impl ThemeMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Macchiato => Self::Latte,
+            Self::Latte => Self::Macchiato,
+        }
+    }
 
-pub const TEXT_PRIMARY: u32 = 0xE8ECF4;
-pub const TEXT_SECONDARY: u32 = 0xA6B0C3;
-pub const TEXT_MUTED: u32 = 0x6F7B91;
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Macchiato => "Catppuccin Macchiato (Dark)",
+            Self::Latte => "Catppuccin Latte (Light)",
+        }
+    }
 
-pub const ACCENT: u32 = 0xF5A623;
-pub const ACCENT_HOVER: u32 = 0xFFB845;
-pub const ACCENT_TEXT: u32 = 0x12151C;
-pub const ACCENT_SOFT: u32 = 0x2F271B;
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Macchiato => "☀",
+            Self::Latte => "☾",
+        }
+    }
+}
 
-pub const SUCCESS: u32 = 0x22C55E;
-pub const WARNING: u32 = 0xF59E0B;
-pub const DANGER: u32 = 0xEF4444;
-pub const INFO: u32 = 0x38BDF8;
+#[derive(Clone, Copy, Debug)]
+pub struct ThemePalette {
+    pub mode: ThemeMode,
+    pub bg_rail: u32,
+    pub bg_sidebar: u32,
+    pub bg_main: u32,
+    pub bg_panel: u32,
+    pub bg_surface: u32,
+    pub bg_surface_hover: u32,
+    pub bg_surface_active: u32,
+    pub bg_input: u32,
+    pub bg_code: u32,
+    pub bg_modal_backdrop: u32,
+    pub border: u32,
+    pub border_strong: u32,
+    pub text_primary: u32,
+    pub text_secondary: u32,
+    pub text_muted: u32,
+    pub accent: u32,
+    pub accent_hover: u32,
+    pub accent_text: u32,
+    pub accent_soft: u32,
+    pub success: u32,
+    pub warning: u32,
+    pub danger: u32,
+    pub info: u32,
+    pub diff_add_bg: u32,
+    pub diff_add_fg: u32,
+    pub diff_del_bg: u32,
+    pub diff_del_fg: u32,
+}
+
+impl ThemePalette {
+    /// Catppuccin Macchiato with mauve accent (matches Buzz web/Tauri `.dark`).
+    pub const MACCHIATO: Self = Self {
+        mode: ThemeMode::Macchiato,
+        bg_rail: 0x181926,           // Crust
+        bg_sidebar: 0x1E2030,        // Mantle
+        bg_main: 0x24273A,           // Base
+        bg_panel: 0x1E2030,          // Mantle
+        bg_surface: 0x363A4F,        // Surface0
+        bg_surface_hover: 0x494D64,  // Surface1
+        bg_surface_active: 0x5B6078, // Surface2
+        bg_input: 0x181926,          // Crust
+        bg_code: 0x181926,           // Crust
+        bg_modal_backdrop: 0x11121B,
+        border: 0x363A4F,         // Surface0
+        border_strong: 0x5B6078,  // Surface2
+        text_primary: 0xCAD3F5,   // Text
+        text_secondary: 0xB8C0E0, // Subtext1
+        text_muted: 0x8087A2,     // Overlay1
+        accent: 0xC6A0F6,         // Mauve
+        accent_hover: 0xD6B8FA,
+        accent_text: 0x1E2030, // Mantle
+        accent_soft: 0x332C4A,
+        success: 0xA6DA95, // Green
+        warning: 0xEED49F, // Yellow
+        danger: 0xED8796,  // Red
+        info: 0x8AADF4,    // Blue
+        diff_add_bg: 0x243429,
+        diff_add_fg: 0xA6DA95,
+        diff_del_bg: 0x3A242B,
+        diff_del_fg: 0xED8796,
+    };
+
+    /// Catppuccin Latte with mauve accent (matches Buzz web/Tauri `:root`).
+    pub const LATTE: Self = Self {
+        mode: ThemeMode::Latte,
+        bg_rail: 0xDCE0E8,           // Crust
+        bg_sidebar: 0xE6E9EF,        // Mantle
+        bg_main: 0xEFF1F5,           // Base
+        bg_panel: 0xE6E9EF,          // Mantle
+        bg_surface: 0xCCD0DA,        // Surface0
+        bg_surface_hover: 0xBCC0CC,  // Surface1
+        bg_surface_active: 0xACB0BE, // Surface2
+        bg_input: 0xFFFFFF,
+        bg_code: 0xE6E9EF, // Mantle
+        bg_modal_backdrop: 0x1E2030,
+        border: 0xCCD0DA,         // Surface0
+        border_strong: 0x9CA0B0,  // Overlay0
+        text_primary: 0x4C4F69,   // Text
+        text_secondary: 0x5C5F77, // Subtext1
+        text_muted: 0x7C7F93,     // Overlay2
+        accent: 0x8839EF,         // Mauve
+        accent_hover: 0x7225D9,
+        accent_text: 0xEFF1F5, // Base
+        accent_soft: 0xE4D8F8,
+        success: 0x40A02B, // Green
+        warning: 0xDF8E1D, // Yellow
+        danger: 0xD20F39,  // Red
+        info: 0x1E66F5,    // Blue
+        diff_add_bg: 0xDCEFD9,
+        diff_add_fg: 0x2E7D20,
+        diff_del_bg: 0xF5D9DE,
+        diff_del_fg: 0xB80D32,
+    };
+
+    pub fn for_mode(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Macchiato => Self::MACCHIATO,
+            ThemeMode::Latte => Self::LATTE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ActiveTheme(pub ThemeMode);
+
+impl Global for ActiveTheme {}
+
+pub fn current(cx: &App) -> ThemePalette {
+    let mode = cx
+        .try_global::<ActiveTheme>()
+        .map(|t| t.0)
+        .unwrap_or_default();
+    ThemePalette::for_mode(mode)
+}
+
+pub fn toggle(cx: &mut App) -> ThemeMode {
+    let next = current(cx).mode.toggle();
+    cx.set_global(ActiveTheme(next));
+    next
+}
 
 const AVATAR_PALETTE: [u32; 8] = [
-    0xD97706, 0x2563EB, 0x059669, 0x9333EA, 0xDB2777, 0x0891B2, 0xCA8A04, 0x4F46E5,
+    0xC6A0F6, // Mauve
+    0x8AADF4, // Blue
+    0x8BD5CA, // Teal
+    0xA6DA95, // Green
+    0xF5A97F, // Peach
+    0xF0C6C6, // Flamingo
+    0xEE99A0, // Maroon
+    0x7DC4E4, // Sapphire
 ];
 
 pub fn color(hex: u32) -> Rgba {
@@ -71,5 +204,17 @@ pub fn initials(label: &str) -> String {
             }
         }
         _ => "?".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_mode_toggles_between_macchiato_and_latte() {
+        assert_eq!(ThemeMode::Macchiato.toggle(), ThemeMode::Latte);
+        assert_eq!(ThemeMode::Latte.toggle(), ThemeMode::Macchiato);
+        assert_ne!(ThemePalette::MACCHIATO.bg_main, ThemePalette::LATTE.bg_main);
     }
 }

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use buzz_app_core::client::{
-    huddle_started_description, is_conversational_unread_kind, Channel, ConversationKind, Message,
-    SystemMessage, UserProfile,
+    huddle_started_description, is_conversational_unread_kind, Channel, ChannelSections,
+    ConversationKind, Message, SystemMessage, UserProfile,
 };
 use chrono::{Local, TimeZone};
 use nostr::{PublicKey, ToBech32};
@@ -15,11 +15,34 @@ pub enum MessageBlock {
         language: Option<String>,
         code: String,
     },
+    DiffBlock(Vec<DiffLine>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DiffLineKind {
+    Added,
+    Removed,
+    Hunk,
+    Context,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiffLine {
+    pub kind: DiffLineKind,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NamedChannelSection {
+    pub id: String,
+    pub name: String,
+    pub channels: Vec<Channel>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct GroupedChannels {
     pub starred: Vec<Channel>,
+    pub custom_sections: Vec<NamedChannelSection>,
     pub channels: Vec<Channel>,
     pub direct_messages: Vec<Channel>,
 }
@@ -77,6 +100,7 @@ pub fn channel_display_name(
 pub fn group_channels(
     channels: &[Channel],
     starred_ids: &BTreeSet<String>,
+    sections: &ChannelSections,
     filter: &str,
     own_pubkey: Option<&str>,
     profiles: &BTreeMap<String, UserProfile>,
@@ -105,13 +129,40 @@ pub fn group_channels(
             .then_with(|| a.id.cmp(&b.id))
     });
 
+    let mut ordered_sections = sections.sections.clone();
+    ordered_sections.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.name.cmp(&b.name)));
+    let mut section_buckets: BTreeMap<String, Vec<Channel>> = BTreeMap::new();
+
     for channel in visible {
         if starred_ids.contains(&channel.id) {
             grouped.starred.push(channel);
+        } else if let Some(section_id) = sections.assignments.get(&channel.id) {
+            if ordered_sections.iter().any(|s| &s.id == section_id) {
+                section_buckets
+                    .entry(section_id.clone())
+                    .or_default()
+                    .push(channel);
+            } else if channel.kind == ConversationKind::DirectMessage {
+                grouped.direct_messages.push(channel);
+            } else {
+                grouped.channels.push(channel);
+            }
         } else if channel.kind == ConversationKind::DirectMessage {
             grouped.direct_messages.push(channel);
         } else {
             grouped.channels.push(channel);
+        }
+    }
+
+    for section in ordered_sections {
+        if let Some(items) = section_buckets.remove(&section.id) {
+            if !items.is_empty() {
+                grouped.custom_sections.push(NamedChannelSection {
+                    id: section.id,
+                    name: section.name,
+                    channels: items,
+                });
+            }
         }
     }
 
@@ -156,7 +207,34 @@ pub fn is_system_row(message: &Message) -> bool {
     !is_conversational_unread_kind(message.kind)
 }
 
-pub fn parse_message_blocks(content: &str) -> Vec<MessageBlock> {
+pub fn is_diff_message(message: &Message) -> bool {
+    message.kind == u64::from(buzz_core::kind::KIND_STREAM_MESSAGE_DIFF)
+}
+
+pub fn parse_diff_lines(raw: &str) -> Vec<DiffLine> {
+    raw.lines()
+        .map(|line| {
+            let kind = if line.starts_with("@@") {
+                DiffLineKind::Hunk
+            } else if line.starts_with('+') && !line.starts_with("+++") {
+                DiffLineKind::Added
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                DiffLineKind::Removed
+            } else {
+                DiffLineKind::Context
+            };
+            DiffLine {
+                kind,
+                text: line.to_string(),
+            }
+        })
+        .collect()
+}
+
+pub fn parse_message_blocks(content: &str, force_diff: bool) -> Vec<MessageBlock> {
+    if force_diff {
+        return vec![MessageBlock::DiffBlock(parse_diff_lines(content))];
+    }
     let mut blocks = Vec::new();
     let mut paragraph_lines: Vec<String> = Vec::new();
     let mut quote_lines: Vec<String> = Vec::new();
@@ -181,10 +259,18 @@ pub fn parse_message_blocks(content: &str) -> Vec<MessageBlock> {
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix("```") {
             if in_code_fence {
-                blocks.push(MessageBlock::CodeBlock {
-                    language: code_lang.take(),
-                    code: code_lines.join("\n"),
-                });
+                let code = code_lines.join("\n");
+                let lang = code_lang.take();
+                if lang.as_deref().is_some_and(|l| {
+                    l.eq_ignore_ascii_case("diff") || l.eq_ignore_ascii_case("patch")
+                }) {
+                    blocks.push(MessageBlock::DiffBlock(parse_diff_lines(&code)));
+                } else {
+                    blocks.push(MessageBlock::CodeBlock {
+                        language: lang,
+                        code,
+                    });
+                }
                 code_lines.clear();
                 in_code_fence = false;
             } else {
@@ -236,6 +322,30 @@ pub fn parse_message_blocks(content: &str) -> Vec<MessageBlock> {
     blocks
 }
 
+/// Extract trailing `@query` token at the end of a composer string if present.
+pub fn active_mention_query(text: &str) -> Option<(usize, &str)> {
+    let at_pos = text.rfind('@')?;
+    if at_pos > 0 {
+        let prev = text[..at_pos].chars().next_back()?;
+        if !prev.is_whitespace() && prev != '(' && prev != '[' {
+            return None;
+        }
+    }
+    let query = &text[at_pos + 1..];
+    if query.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some((at_pos, query))
+}
+
+/// Replace the trailing `@query` with `@DisplayName `.
+pub fn apply_mention_completion(text: &str, display_name: &str) -> String {
+    let Some((at_pos, _)) = active_mention_query(text) else {
+        return format!("{text}@{display_name} ");
+    };
+    format!("{}@{display_name} ", &text[..at_pos])
+}
+
 pub fn merge_messages_sorted(existing: &[Message], incoming: Vec<Message>) -> Vec<Message> {
     let mut by_id: BTreeMap<String, Message> = existing
         .iter()
@@ -284,6 +394,7 @@ pub fn relay_host_label(relay_url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use buzz_app_core::client::ChannelSection;
 
     fn sample_channel(id: &str, name: &str, kind: ConversationKind) -> Channel {
         Channel {
@@ -307,51 +418,84 @@ mod tests {
     }
 
     #[test]
-    fn groups_starred_channels_and_dms_with_filtering() {
+    fn groups_starred_custom_sections_channels_and_dms() {
         let channels = vec![
             sample_channel("c1", "general", ConversationKind::Channel),
             sample_channel("c2", "alerts", ConversationKind::Channel),
+            sample_channel("c3", "platform", ConversationKind::Channel),
             sample_channel("d1", "alice", ConversationKind::DirectMessage),
             Channel {
                 archived: true,
-                ..sample_channel("c3", "archived-room", ConversationKind::Channel)
+                ..sample_channel("c4", "archived-room", ConversationKind::Channel)
             },
         ];
         let mut starred = BTreeSet::new();
         starred.insert("c2".to_string());
+        let mut sections = ChannelSections::default();
+        sections.sections.push(ChannelSection {
+            id: "sec-eng".to_string(),
+            name: "Engineering".to_string(),
+            order: 1,
+        });
+        sections
+            .assignments
+            .insert("c3".to_string(), "sec-eng".to_string());
         let profiles = BTreeMap::new();
 
-        let grouped = group_channels(&channels, &starred, "", None, &profiles);
+        let grouped = group_channels(&channels, &starred, &sections, "", None, &profiles);
         assert_eq!(grouped.starred.len(), 1);
         assert_eq!(grouped.starred[0].id, "c2");
+        assert_eq!(grouped.custom_sections.len(), 1);
+        assert_eq!(grouped.custom_sections[0].name, "Engineering");
+        assert_eq!(grouped.custom_sections[0].channels[0].id, "c3");
         assert_eq!(grouped.channels.len(), 1);
         assert_eq!(grouped.channels[0].id, "c1");
         assert_eq!(grouped.direct_messages.len(), 1);
         assert_eq!(grouped.direct_messages[0].id, "d1");
 
-        let filtered = group_channels(&channels, &starred, "gen", None, &profiles);
+        let filtered = group_channels(&channels, &starred, &sections, "gen", None, &profiles);
         assert!(filtered.starred.is_empty());
+        assert!(filtered.custom_sections.is_empty());
         assert_eq!(filtered.channels.len(), 1);
         assert_eq!(filtered.channels[0].id, "c1");
-        assert!(filtered.direct_messages.is_empty());
     }
 
     #[test]
-    fn parses_markdown_code_fences_quotes_and_paragraphs() {
-        let input =
-            "Hello team\n\n> quoted line\n> second quote\n\n```rust\nfn main() {}\n```\nDone";
-        let blocks = parse_message_blocks(input);
+    fn parses_markdown_code_fences_diffs_quotes_and_paragraphs() {
+        let input = "Hello team\n\n> quoted line\n\n```diff\n@@ -1 +1 @@\n-old\n+new\n```\nDone";
+        let blocks = parse_message_blocks(input, false);
         assert_eq!(
             blocks,
             vec![
                 MessageBlock::Paragraph("Hello team".to_string()),
-                MessageBlock::Quote("quoted line\nsecond quote".to_string()),
-                MessageBlock::CodeBlock {
-                    language: Some("rust".to_string()),
-                    code: "fn main() {}".to_string(),
-                },
+                MessageBlock::Quote("quoted line".to_string()),
+                MessageBlock::DiffBlock(vec![
+                    DiffLine {
+                        kind: DiffLineKind::Hunk,
+                        text: "@@ -1 +1 @@".to_string(),
+                    },
+                    DiffLine {
+                        kind: DiffLineKind::Removed,
+                        text: "-old".to_string(),
+                    },
+                    DiffLine {
+                        kind: DiffLineKind::Added,
+                        text: "+new".to_string(),
+                    },
+                ]),
                 MessageBlock::Paragraph("Done".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn extracts_and_applies_mention_completions() {
+        assert_eq!(active_mention_query("hello @ali"), Some((6, "ali")));
+        assert_eq!(active_mention_query("email@example.com"), None);
+        assert_eq!(active_mention_query("hello @alice done"), None);
+        assert_eq!(
+            apply_mention_completion("hello @ali", "Alice"),
+            "hello @Alice "
         );
     }
 

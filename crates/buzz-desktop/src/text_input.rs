@@ -618,10 +618,11 @@ impl Element for InputTextElement {
         let cursor_offset = input.cursor_offset();
         let style = window.text_style();
 
+        let palette = theme::current(cx);
         let (display_text, text_color) = if is_empty {
             (
                 input.placeholder.clone(),
-                theme::color(theme::TEXT_MUTED).into(),
+                theme::color(palette.text_muted).into(),
             )
         } else {
             (SharedString::from(raw_display.clone()), style.color)
@@ -695,7 +696,7 @@ impl Element for InputTextElement {
                             (bounds.bottom() - bounds.top() - px(4.0)).max(px(12.0)),
                         ),
                     ),
-                    theme::color(theme::ACCENT),
+                    theme::color(palette.accent),
                 )),
             )
         } else {
@@ -707,7 +708,7 @@ impl Element for InputTextElement {
                         point(bounds.left() + line.x_for_index(start), bounds.top()),
                         point(bounds.left() + line.x_for_index(end), bounds.bottom()),
                     ),
-                    theme::color(theme::ACCENT).opacity(0.28),
+                    theme::color(palette.accent).opacity(0.28),
                 )),
                 None,
             )
@@ -769,11 +770,12 @@ impl Focusable for TextInput {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let focused = self.focus_handle.is_focused(window);
         let border_color = if focused {
-            theme::color(theme::ACCENT)
+            theme::color(palette.accent)
         } else {
-            theme::color(theme::BORDER)
+            theme::color(palette.border)
         };
 
         div()
@@ -803,12 +805,12 @@ impl Render for TextInput {
             .px_3()
             .py_2()
             .rounded_md()
-            .bg(theme::color(theme::BG_INPUT))
+            .bg(theme::color(palette.bg_input))
             .border_1()
             .border_color(border_color)
             .text_sm()
             .line_height(px(20.0))
-            .text_color(theme::color(theme::TEXT_PRIMARY))
+            .text_color(theme::color(palette.text_primary))
             .overflow_hidden()
             .child(InputTextElement { input: cx.entity() })
     }

@@ -168,6 +168,7 @@ impl OnboardingView {
 
 impl Render for OnboardingView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
         let npub = self
             .generated_keys
             .public_key()
@@ -183,7 +184,7 @@ impl Render for OnboardingView {
 
         div()
             .size_full()
-            .bg(theme::color(theme::BG_RAIL))
+            .bg(theme::color(palette.bg_rail))
             .flex()
             .items_center()
             .justify_center()
@@ -191,9 +192,9 @@ impl Render for OnboardingView {
             .child(
                 div()
                     .w(px(540.0))
-                    .bg(theme::color(theme::BG_SIDEBAR))
+                    .bg(theme::color(palette.bg_sidebar))
                     .border_1()
-                    .border_color(theme::color(theme::BORDER))
+                    .border_color(theme::color(palette.border))
                     .rounded_xl()
                     .p_6()
                     .flex()
@@ -208,8 +209,8 @@ impl Render for OnboardingView {
                                 div()
                                     .size(px(36.0))
                                     .rounded_lg()
-                                    .bg(theme::color(theme::ACCENT))
-                                    .text_color(theme::color(theme::ACCENT_TEXT))
+                                    .bg(theme::color(palette.accent))
+                                    .text_color(theme::color(palette.accent_text))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .flex()
                                     .items_center()
@@ -224,13 +225,13 @@ impl Render for OnboardingView {
                                         div()
                                             .text_lg()
                                             .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .text_color(theme::color(palette.text_primary))
                                             .child("Welcome to Buzz Desktop"),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme::color(theme::TEXT_MUTED))
+                                            .text_color(theme::color(palette.text_muted))
                                             .child("Connect to a Buzz relay with your Nostr identity (shared with buzz-tui)"),
                                     ),
                             ),
@@ -244,7 +245,7 @@ impl Render for OnboardingView {
                                 div()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme::color(theme::TEXT_SECONDARY))
+                                    .text_color(theme::color(palette.text_secondary))
                                     .child("Relay URL"),
                             )
                             .child(self.relay_input.clone()),
@@ -264,14 +265,14 @@ impl Render for OnboardingView {
                                     .text_sm()
                                     .text_center()
                                     .bg(if is_generate {
-                                        theme::color(theme::ACCENT)
+                                        theme::color(palette.accent)
                                     } else {
-                                        theme::color(theme::BG_SURFACE)
+                                        theme::color(palette.bg_surface)
                                     })
                                     .text_color(if is_generate {
-                                        theme::color(theme::ACCENT_TEXT)
+                                        theme::color(palette.accent_text)
                                     } else {
-                                        theme::color(theme::TEXT_SECONDARY)
+                                        theme::color(palette.text_secondary)
                                     })
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .on_mouse_down(
@@ -295,14 +296,14 @@ impl Render for OnboardingView {
                                     .text_sm()
                                     .text_center()
                                     .bg(if !is_generate {
-                                        theme::color(theme::ACCENT)
+                                        theme::color(palette.accent)
                                     } else {
-                                        theme::color(theme::BG_SURFACE)
+                                        theme::color(palette.bg_surface)
                                     })
                                     .text_color(if !is_generate {
-                                        theme::color(theme::ACCENT_TEXT)
+                                        theme::color(palette.accent_text)
                                     } else {
-                                        theme::color(theme::TEXT_SECONDARY)
+                                        theme::color(palette.text_secondary)
                                     })
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .on_mouse_down(
@@ -323,9 +324,9 @@ impl Render for OnboardingView {
                             .gap_3()
                             .p_3()
                             .rounded_lg()
-                            .bg(theme::color(theme::BG_INPUT))
+                            .bg(theme::color(palette.bg_input))
                             .border_1()
-                            .border_color(theme::color(theme::BORDER))
+                            .border_color(theme::color(palette.border))
                             .child(
                                 div()
                                     .flex()
@@ -334,13 +335,13 @@ impl Render for OnboardingView {
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme::color(theme::TEXT_MUTED))
+                                            .text_color(theme::color(palette.text_muted))
                                             .child("Public key (npub)"),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .text_color(theme::color(palette.text_primary))
                                             .child(npub),
                                     ),
                             )
@@ -352,13 +353,13 @@ impl Render for OnboardingView {
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme::color(theme::WARNING))
+                                            .text_color(theme::color(palette.warning))
                                             .child("Secret key (nsec) — save this securely"),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                                            .text_color(theme::color(palette.text_secondary))
                                             .child(nsec),
                                     ),
                             )
@@ -373,10 +374,10 @@ impl Render for OnboardingView {
                                             .py_1()
                                             .rounded_md()
                                             .cursor_pointer()
-                                            .bg(theme::color(theme::BG_SURFACE))
-                                            .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                                            .bg(theme::color(palette.bg_surface))
+                                            .hover(|s| s.bg(theme::color(palette.bg_surface_hover)))
                                             .text_xs()
-                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .text_color(theme::color(palette.text_primary))
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|this, _, _, cx| {
@@ -396,10 +397,10 @@ impl Render for OnboardingView {
                                             .py_1()
                                             .rounded_md()
                                             .cursor_pointer()
-                                            .bg(theme::color(theme::BG_SURFACE))
-                                            .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                                            .bg(theme::color(palette.bg_surface))
+                                            .hover(|s| s.bg(theme::color(palette.bg_surface_hover)))
                                             .text_xs()
-                                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                                            .text_color(theme::color(palette.text_secondary))
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|this, _, _, cx| {
@@ -430,17 +431,17 @@ impl Render for OnboardingView {
                                             .rounded_sm()
                                             .border_1()
                                             .border_color(if self.backed_up {
-                                                theme::color(theme::ACCENT)
+                                                theme::color(palette.accent)
                                             } else {
-                                                theme::color(theme::BORDER_STRONG)
+                                                theme::color(palette.border_strong)
                                             })
                                             .bg(if self.backed_up {
-                                                theme::color(theme::ACCENT)
+                                                theme::color(palette.accent)
                                             } else {
-                                                theme::color(theme::BG_SIDEBAR)
+                                                theme::color(palette.bg_sidebar)
                                             })
                                             .text_xs()
-                                            .text_color(theme::color(theme::ACCENT_TEXT))
+                                            .text_color(theme::color(palette.accent_text))
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -449,7 +450,7 @@ impl Render for OnboardingView {
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                                            .text_color(theme::color(palette.text_secondary))
                                             .child("I have saved a backup of this secret key"),
                                     ),
                             )
@@ -462,7 +463,7 @@ impl Render for OnboardingView {
                                 div()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme::color(theme::TEXT_SECONDARY))
+                                    .text_color(theme::color(palette.text_secondary))
                                     .child("Nostr Secret Key (nsec or hex)"),
                             )
                             .child(self.import_input.clone())
@@ -473,11 +474,11 @@ impl Render for OnboardingView {
                                 .px_3()
                                 .py_2()
                                 .rounded_md()
-                                .bg(theme::color(theme::DANGER).opacity(0.15))
+                                .bg(theme::color(palette.danger).opacity(0.15))
                                 .border_1()
-                                .border_color(theme::color(theme::DANGER))
+                                .border_color(theme::color(palette.danger))
                                 .text_xs()
-                                .text_color(theme::color(theme::DANGER))
+                                .text_color(theme::color(palette.danger))
                                 .child(error),
                         )
                     })
@@ -488,11 +489,11 @@ impl Render for OnboardingView {
                             .py_2()
                             .rounded_md()
                             .cursor_pointer()
-                            .bg(theme::color(theme::ACCENT))
-                            .hover(|s| s.bg(theme::color(theme::ACCENT_HOVER)))
+                            .bg(theme::color(palette.accent))
+                            .hover(|s| s.bg(theme::color(palette.accent_hover)))
                             .text_sm()
                             .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme::color(theme::ACCENT_TEXT))
+                            .text_color(theme::color(palette.accent_text))
                             .text_center()
                             .on_mouse_down(
                                 MouseButton::Left,
