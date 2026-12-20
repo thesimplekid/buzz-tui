@@ -1,7 +1,5 @@
 #![deny(unsafe_code)]
 
-mod acp;
-mod agent_store;
 mod app;
 mod cli;
 mod client;
@@ -10,7 +8,6 @@ mod identity;
 mod link_preview;
 mod live;
 mod local_relay;
-mod memory;
 mod onboarding;
 mod refresh;
 mod render;
@@ -18,7 +15,6 @@ mod storage;
 mod ui;
 mod workspace;
 
-use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -44,8 +40,6 @@ use nostr::Keys;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
-use crate::acp::{AcpSupervisor, AcpSupervisorConfig, AgentRuntime, AgentStatus};
-use crate::agent_store::{managed_agent_store_path, ManagedAgentStore};
 use crate::cli::BuzzCli;
 use crate::client::{Message, TuiRelayClient, UserProfile};
 use crate::live::{LiveEvent, LiveRuntime, TypingRuntime};
@@ -81,36 +75,20 @@ fn drain_channel<T>(rx: &mut tokio::sync::mpsc::UnboundedReceiver<T>) -> Vec<T> 
 #[derive(Debug, Parser)]
 #[command(
     name = "buzz-tui",
-    about = "Terminal UI for Buzz backed by direct relay access and buzz-acp agents"
+    about = "Terminal UI for Buzz backed by direct relay access"
 )]
 struct Args {
     /// Relay HTTP URL. Defaults to BUZZ_RELAY_URL or localhost.
     #[arg(long, env = "BUZZ_RELAY_URL", default_value = "http://localhost:3000")]
     relay: String,
 
-    /// Nostr private key for direct relay access and buzz-acp. Defaults to BUZZ_PRIVATE_KEY.
+    /// Nostr private key for direct relay access. Defaults to BUZZ_PRIVATE_KEY.
     #[arg(long, env = "BUZZ_PRIVATE_KEY")]
     private_key: Option<String>,
 
-    /// NIP-OA auth tag JSON forwarded to the relay client and buzz-acp.
+    /// NIP-OA auth tag JSON forwarded to the relay client.
     #[arg(long, env = "BUZZ_AUTH_TAG")]
     auth_tag: Option<String>,
-
-    /// buzz-acp harness binary to execute for local agents.
-    #[arg(long, env = "BUZZ_TUI_ACP_BIN", default_value = "buzz-acp")]
-    acp_bin: String,
-
-    /// Optional MCP server command exposed to ACP agents.
-    #[arg(long, env = "BUZZ_ACP_MCP_COMMAND", default_value = "")]
-    mcp_command: String,
-
-    /// Per-agent or per-runtime ACP private key override, e.g. goose=nsec1... May be repeated.
-    #[arg(long = "agent-key")]
-    agent_keys: Vec<String>,
-
-    /// Per-agent or per-runtime auth tag override, e.g. goose='["auth",...]'. May be repeated.
-    #[arg(long = "agent-auth-tag")]
-    agent_auth_tags: Vec<String>,
 
     /// Seconds between non-blocking safety refreshes. 0 disables polling.
     #[arg(long, env = "BUZZ_TUI_REFRESH_INTERVAL", default_value_t = 60)]
@@ -119,10 +97,6 @@ struct Args {
     /// Path to the local TUI workspace list.
     #[arg(long, env = "BUZZ_TUI_WORKSPACES")]
     workspace_store: Option<String>,
-
-    /// Path to the local TUI managed-agent store.
-    #[arg(long, env = "BUZZ_TUI_AGENTS")]
-    agent_store: Option<String>,
 
     /// Path to the fallback file used when the OS keyring is unavailable.
     #[arg(long, env = "BUZZ_TUI_IDENTITY_FILE")]
@@ -139,18 +113,13 @@ struct Args {
 
 #[derive(Clone, Debug)]
 struct SessionConfig {
-    acp_bin: String,
     private_key: Option<String>,
     auth_tag: Option<String>,
-    mcp_command: String,
-    runtime_private_keys: BTreeMap<String, String>,
-    runtime_auth_tags: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
 struct Session {
     cli: BuzzCli,
-    supervisor: AcpSupervisor,
     startup_notice: Option<String>,
 }
 
@@ -183,20 +152,10 @@ async fn main() -> anyhow::Result<()> {
             .filter(|private_key| Keys::parse(private_key).is_ok()),
     };
     let mut session_config = SessionConfig {
-        acp_bin: args.acp_bin,
         private_key,
         auth_tag: args.auth_tag,
-        mcp_command: args.mcp_command,
-        runtime_private_keys: parse_runtime_assignments(&args.agent_keys)?,
-        runtime_auth_tags: parse_runtime_assignments(&args.agent_auth_tags)?,
     };
     let workspace_store_path = workspace_store_path(args.workspace_store.as_deref());
-    let agent_store_path = managed_agent_store_path(args.agent_store.as_deref());
-    let agent_store =
-        ManagedAgentStore::load_or_default(&agent_store_path).unwrap_or_else(|error| {
-            eprintln!("{error}");
-            ManagedAgentStore::default()
-        });
     let workspace_config = WorkspaceConfig::load_or_default(&workspace_store_path, &args.relay)
         .unwrap_or_else(|error| {
             eprintln!("{error}");
@@ -234,31 +193,16 @@ async fn main() -> anyhow::Result<()> {
             repos_dir: None,
             auth_tag: None,
         });
-    let reaped_stale_agents = acp::reap_stale_agents();
-    let mut session = build_session(&session_config, &active_workspace, &agent_store).await;
+    let mut session = build_session(&session_config, &active_workspace).await;
     if let Some(warning) = onboarding_warning {
         session.startup_notice = Some(match session.startup_notice.take() {
             Some(existing) => format!("{warning}; {existing}"),
             None => warning,
         });
     }
-    if reaped_stale_agents > 0 {
-        let notice = format!(
-            "Reaped {reaped_stale_agents} stale agent harness group{}",
-            if reaped_stale_agents == 1 { "" } else { "s" }
-        );
-        session.startup_notice = Some(match session.startup_notice.take() {
-            Some(existing) => format!("{notice}; {existing}"),
-            None => notice,
-        });
-    }
     let mut app = App::new(AppConfig {
         cli: session.cli,
-        acp: session.supervisor,
-        acp_binary: session_config.acp_bin.clone(),
         startup_notice: session.startup_notice,
-        managed_agent_store: agent_store,
-        managed_agent_store_path: agent_store_path,
         workspace_config,
         workspace_store_path,
         identity_store,
@@ -274,7 +218,6 @@ async fn main() -> anyhow::Result<()> {
         shutdown_rx,
     )
     .await;
-    app.shutdown_all_agents().await;
     let local_metrics = app.cli.public_key_hex().and_then(|pubkey| {
         local_relay::active_for(app.cli.relay_url(), &pubkey)
             .map(|runtime| runtime.metrics_log_line())
@@ -302,11 +245,7 @@ fn install_default_crypto_provider() {
     }
 }
 
-async fn build_session(
-    config: &SessionConfig,
-    workspace: &TuiWorkspace,
-    agent_store: &ManagedAgentStore,
-) -> Session {
+async fn build_session(config: &SessionConfig, workspace: &TuiWorkspace) -> Session {
     let relay = &workspace.relay;
     let local_relay_warning = if local_relay::enabled() {
         match config.private_key.as_deref().and_then(|secret| {
@@ -343,141 +282,10 @@ async fn build_session(
             .clone()
             .or_else(|| workspace.auth_tag.clone()),
     );
-    let mut runtime_private_keys = BTreeMap::new();
-    let mut runtime_auth_tags = BTreeMap::new();
-    let managed_agents = agent_store.infos();
-    let mut runtimes = managed_agents
-        .into_iter()
-        .map(|agent| {
-            managed_agent_runtime(
-                &agent,
-                workspace.repos_dir.clone(),
-                &mut runtime_private_keys,
-                &mut runtime_auth_tags,
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut catalog_runtimes = acp::fallback_runtimes();
-    runtimes.append(&mut catalog_runtimes);
-    runtime_private_keys.extend(config.runtime_private_keys.clone());
-    runtime_auth_tags.extend(config.runtime_auth_tags.clone());
-    let mut supervisor = AcpSupervisor::new(AcpSupervisorConfig {
-        acp_binary: config.acp_bin.clone(),
-        relay_url: crate::client::relay_http_to_ws_url(relay),
-        runtimes,
-        default_private_key: config.private_key.clone(),
-        default_auth_tag: config
-            .auth_tag
-            .clone()
-            .or_else(|| workspace.auth_tag.clone()),
-        default_agent_owner: owner_pubkey_from_private_key(config.private_key.as_deref()),
-        runtime_private_keys,
-        runtime_auth_tags,
-        mcp_command: config.mcp_command.clone(),
-    });
-    let startup_notice = match (local_relay_warning, start_on_launch_notice(&mut supervisor)) {
-        (Some(local), Some(agent)) => Some(format!("{local}; {agent}")),
-        (Some(local), None) => Some(local),
-        (None, agent) => agent,
-    };
     Session {
         cli,
-        supervisor,
-        startup_notice,
+        startup_notice: local_relay_warning,
     }
-}
-
-fn agent_status(status: &str) -> AgentStatus {
-    match status {
-        "running" => AgentStatus::Running,
-        "exited" => AgentStatus::Exited,
-        _ => AgentStatus::Stopped,
-    }
-}
-
-fn managed_agent_runtime(
-    agent: &crate::client::ManagedAgentInfo,
-    repos_dir: Option<String>,
-    runtime_private_keys: &mut BTreeMap<String, String>,
-    runtime_auth_tags: &mut BTreeMap<String, String>,
-) -> AgentRuntime {
-    if let Some(private_key) = agent.private_key_nsec.clone() {
-        runtime_private_keys.insert(agent.pubkey.clone(), private_key);
-    }
-    if let Some(auth_tag) = agent.auth_tag.clone() {
-        runtime_auth_tags.insert(agent.pubkey.clone(), auth_tag);
-    }
-    AgentRuntime {
-        id: agent.pubkey.clone(),
-        label: agent.name.clone(),
-        relay_url: Some(crate::client::relay_http_to_ws_url(&agent.relay_url)),
-        acp_command: Some(agent.acp_command.clone()),
-        command: agent.agent_command.clone(),
-        args: agent.agent_args.clone(),
-        model: agent.model.clone().filter(|model| !model.trim().is_empty()),
-        thinking_effort: None,
-        max_output_tokens: None,
-        mcp_command: (!agent.mcp_command.trim().is_empty()).then_some(agent.mcp_command.clone()),
-        turn_timeout_seconds: agent.turn_timeout_seconds,
-        system_prompt: agent.system_prompt.clone(),
-        respond_to: agent.respond_to.clone(),
-        respond_to_allowlist: agent.respond_to_allowlist.clone(),
-        reply_placement: agent.reply_placement.clone(),
-        managed: true,
-        start_on_launch: agent.start_on_launch,
-        initial_status: agent_status(&agent.status),
-        available: true,
-        install_hint: "Managed by buzz-tui".to_string(),
-        last_error: agent.last_error.clone(),
-        log_path: agent.log_path.clone(),
-        repos_dir,
-    }
-}
-
-fn start_on_launch_notice(supervisor: &mut AcpSupervisor) -> Option<String> {
-    let (started, failed) = supervisor.start_on_launch_agents();
-    if started.is_empty() && failed.is_empty() {
-        return None;
-    }
-    if failed.is_empty() {
-        return Some(format!("Agent restore: {} started", started.len()));
-    }
-    let failed_count = failed.len();
-    let failed = failed
-        .iter()
-        .take(3)
-        .map(|(name, error)| format!("{name}: {error}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(format!(
-        "Agent restore: {} started, {} failed ({failed})",
-        started.len(),
-        failed_count
-    ))
-}
-
-fn parse_runtime_assignments(
-    values: &[String],
-) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
-    let mut assignments = std::collections::BTreeMap::new();
-    for value in values {
-        let Some((runtime, assigned)) = value.split_once('=') else {
-            anyhow::bail!("expected runtime=value, got {value:?}");
-        };
-        let runtime = runtime.trim();
-        let assigned = assigned.trim();
-        if runtime.is_empty() || assigned.is_empty() {
-            anyhow::bail!("expected non-empty runtime=value, got {value:?}");
-        }
-        assignments.insert(runtime.to_string(), assigned.to_string());
-    }
-    Ok(assignments)
-}
-
-fn owner_pubkey_from_private_key(private_key: Option<&str>) -> Option<String> {
-    private_key
-        .and_then(|key| Keys::parse(key).ok())
-        .map(|keys| keys.public_key().to_hex().to_ascii_lowercase())
 }
 
 struct TerminalGuard;
@@ -933,7 +741,6 @@ async fn run_app(
             runtime.record_render(render_started.elapsed());
         }
         paint_terminal_hyperlinks(terminal.backend_mut(), &terminal_hyperlinks)?;
-        app.reap_agents();
 
         if refresh_interval.is_some_and(|interval| last_refresh.elapsed() >= interval) {
             if app.channels.is_empty() {
@@ -1619,9 +1426,6 @@ async fn handle_key(
         {
             app.copy_candidate_identity();
         }
-        KeyCode::Tab if app.focus == Focus::CreateAgent => {
-            app.next_agent_create_field();
-        }
         KeyCode::Tab if app.focus == Focus::CreateChannel => {
             app.next_create_channel_field();
         }
@@ -1636,12 +1440,6 @@ async fn handle_key(
         }
         KeyCode::Tab if app.focus == Focus::RepoPatchCreate => {
             app.next_repo_patch_field();
-        }
-        KeyCode::Tab if app.focus == Focus::MemoryPatch => {
-            app.next_memory_patch_field();
-        }
-        KeyCode::Tab if app.focus == Focus::MemoryEdit => {
-            app.next_memory_edit_field();
         }
         KeyCode::Tab if app.focus == Focus::SnippetEdit => {
             app.next_snippet_edit_field();
@@ -1663,12 +1461,6 @@ async fn handle_key(
         }
         KeyCode::Tab => {
             app.next_focus();
-            if app.focus == Focus::Agents {
-                app.refresh_selected_agent_log();
-            }
-        }
-        KeyCode::BackTab if app.focus == Focus::CreateAgent => {
-            app.previous_agent_create_field();
         }
         KeyCode::BackTab if app.focus == Focus::CreateChannel => {
             app.previous_create_channel_field();
@@ -1684,12 +1476,6 @@ async fn handle_key(
         }
         KeyCode::BackTab if app.focus == Focus::RepoPatchCreate => {
             app.previous_repo_patch_field();
-        }
-        KeyCode::BackTab if app.focus == Focus::MemoryPatch => {
-            app.previous_memory_patch_field();
-        }
-        KeyCode::BackTab if app.focus == Focus::MemoryEdit => {
-            app.previous_memory_edit_field();
         }
         KeyCode::BackTab if app.focus == Focus::SnippetEdit => {
             app.previous_snippet_edit_field();
@@ -1708,9 +1494,6 @@ async fn handle_key(
         }
         KeyCode::BackTab => {
             app.previous_focus();
-            if app.focus == Focus::Agents {
-                app.refresh_selected_agent_log();
-            }
         }
         KeyCode::Char('?') if !text_input => {
             app.focus_help();
@@ -1930,9 +1713,6 @@ async fn handle_key(
         KeyCode::Char('u') if app.focus == Focus::Agents => {
             app.add_selected_agent_to_channel().await;
         }
-        KeyCode::Char('s') if app.focus == Focus::Agents => {
-            app.toggle_selected_agent_autostart().await;
-        }
         KeyCode::Char('s') if app.focus == Focus::Profile => {
             app.cycle_presence().await;
         }
@@ -1948,9 +1728,6 @@ async fn handle_key(
         KeyCode::Char('A') if app.focus == Focus::Workflows => {
             app.focus_create_workflow();
         }
-        KeyCode::Char('A') if app.focus == Focus::Agents => {
-            app.focus_create_agent();
-        }
         KeyCode::Char('A') if app.focus == Focus::Repos => {
             app.focus_create_repo();
         }
@@ -1962,9 +1739,6 @@ async fn handle_key(
         }
         KeyCode::Char('V') if app.focus == Focus::Repos => {
             app.focus_repo_pull_requests().await;
-        }
-        KeyCode::Char('A') if app.focus == Focus::Memory => {
-            app.focus_create_memory();
         }
         KeyCode::Char('A') if app.focus == Focus::Snippets => {
             app.focus_create_snippet();
@@ -1993,12 +1767,6 @@ async fn handle_key(
         KeyCode::Char('D') if app.focus == Focus::Workflows => {
             app.request_confirm(ConfirmAction::DeleteWorkflow);
         }
-        KeyCode::Char('D') if app.focus == Focus::Agents => {
-            app.request_confirm(ConfirmAction::DeleteManagedAgent);
-        }
-        KeyCode::Char('D') if app.focus == Focus::Memory => {
-            app.request_confirm(ConfirmAction::DeleteMemory);
-        }
         KeyCode::Char('D') if app.focus == Focus::Snippets => {
             app.request_confirm(ConfirmAction::DeleteSnippet);
         }
@@ -2020,9 +1788,6 @@ async fn handle_key(
         KeyCode::Char('E') if app.focus == Focus::Workflows => {
             app.focus_edit_workflow();
         }
-        KeyCode::Char('E') if app.focus == Focus::Memory => {
-            app.focus_edit_memory();
-        }
         KeyCode::Char('E') if app.focus == Focus::Snippets => {
             app.focus_edit_snippet();
         }
@@ -2041,17 +1806,11 @@ async fn handle_key(
         KeyCode::Char('H') if app.focus == Focus::Memory => {
             app.show_selected_memory_hash().await;
         }
-        KeyCode::Char('P') if app.focus == Focus::Memory => {
-            app.focus_patch_memory();
-        }
         KeyCode::Char('X') if app.focus == Focus::Workflows => {
             app.focus_workflow_approval(false);
         }
         KeyCode::Char('X') if app.focus == Focus::Emoji => {
             app.export_workspace_emoji().await;
-        }
-        KeyCode::F(2) if app.focus == Focus::CreateAgent => {
-            app.toggle_new_agent_start_on_launch();
         }
         KeyCode::F(2) if app.focus == Focus::WorkflowEdit => {
             app.use_scheduled_digest_workflow_template();
@@ -2059,17 +1818,8 @@ async fn handle_key(
         KeyCode::F(2) if app.focus == Focus::CreateChannel => {
             app.cycle_new_channel_type();
         }
-        KeyCode::F(3) if app.focus == Focus::CreateAgent => {
-            app.cycle_new_agent_respond_to();
-        }
         KeyCode::F(3) if app.focus == Focus::WorkflowEdit => {
             app.use_webhook_digest_workflow_template();
-        }
-        KeyCode::F(4) if app.focus == Focus::CreateAgent => {
-            app.toggle_new_agent_reply_placement();
-        }
-        KeyCode::F(5) if app.focus == Focus::CreateAgent => {
-            app.cycle_new_agent_thinking_effort();
         }
         KeyCode::F(4) if app.focus == Focus::WorkflowEdit => {
             app.use_basic_workflow_template();
@@ -2094,11 +1844,9 @@ async fn handle_key(
         }
         KeyCode::Home if app.focus == Focus::Agents => {
             app.selected_agent = 0;
-            app.refresh_selected_agent_log();
         }
         KeyCode::End if app.focus == Focus::Agents => {
             app.selected_agent = app.agent_count().saturating_sub(1);
-            app.refresh_selected_agent_log();
         }
         KeyCode::PageDown if is_message_detail_focus(app.focus) => {
             app.scroll_message_detail_down();
@@ -2179,7 +1927,6 @@ async fn handle_key(
         KeyCode::Backspace if app.focus == Focus::ChannelSearch => app.channel_search_pop(),
         KeyCode::Backspace if app.focus == Focus::CreateChannel => app.new_channel_pop(),
         KeyCode::Backspace if app.focus == Focus::DirectMessage => app.dm_pubkey_pop(),
-        KeyCode::Backspace if app.focus == Focus::CreateAgent => app.new_agent_name_pop(),
         KeyCode::Backspace if app.focus == Focus::ProfileEdit => app.profile_input_pop(),
         KeyCode::Backspace if app.focus == Focus::ProfileAvatarUpload => {
             app.profile_upload_pop();
@@ -2203,8 +1950,6 @@ async fn handle_key(
         KeyCode::Backspace if app.focus == Focus::RepoCreate => app.repo_input_pop(),
         KeyCode::Backspace if app.focus == Focus::RepoIssueCreate => app.repo_issue_input_pop(),
         KeyCode::Backspace if app.focus == Focus::RepoPatchCreate => app.repo_patch_input_pop(),
-        KeyCode::Backspace if app.focus == Focus::MemoryEdit => app.memory_input_pop(),
-        KeyCode::Backspace if app.focus == Focus::MemoryPatch => app.memory_patch_input_pop(),
         KeyCode::Backspace if app.focus == Focus::SnippetEdit => app.snippet_input_pop(),
         KeyCode::Backspace if app.focus == Focus::EmojiEdit => app.emoji_input_pop(),
         KeyCode::Backspace if app.focus == Focus::EmojiImport => app.emoji_import_pop(),
@@ -2234,7 +1979,6 @@ fn insert_text_character(app: &mut App, ch: char) {
         Focus::ChannelSearch => app.channel_search_push(ch),
         Focus::CreateChannel => app.new_channel_push(ch),
         Focus::DirectMessage => app.dm_pubkey_push(ch),
-        Focus::CreateAgent => app.new_agent_name_push(ch),
         Focus::ProfileEdit => app.profile_input_push(ch),
         Focus::ProfileAvatarUpload => app.profile_upload_push(ch),
         Focus::ContactAdd => app.contact_input_push(ch),
@@ -2248,8 +1992,6 @@ fn insert_text_character(app: &mut App, ch: char) {
         Focus::RepoCreate => app.repo_input_push(ch),
         Focus::RepoIssueCreate => app.repo_issue_input_push(ch),
         Focus::RepoPatchCreate => app.repo_patch_input_push(ch),
-        Focus::MemoryEdit => app.memory_input_push(ch),
-        Focus::MemoryPatch => app.memory_patch_input_push(ch),
         Focus::SnippetEdit => app.snippet_input_push(ch),
         Focus::EmojiEdit => app.emoji_input_push(ch),
         Focus::EmojiImport => app.emoji_import_push(ch),
@@ -2296,17 +2038,11 @@ async fn switch_selected_workspace(app: &mut App, session_config: &SessionConfig
     }
 
     app.status = format!("Switching to workspace {}...", workspace.name);
-    app.shutdown_all_agents().await;
     let mut effective_config = session_config.clone();
     effective_config.private_key = app.cli.private_key();
-    let session = build_session(&effective_config, &workspace, &app.managed_agent_store).await;
-    app.apply_workspace_session(
-        workspace.id.clone(),
-        session.cli,
-        session.supervisor,
-        session.startup_notice,
-    )
-    .await;
+    let session = build_session(&effective_config, &workspace).await;
+    app.apply_workspace_session(workspace.id.clone(), session.cli, session.startup_notice)
+        .await;
 }
 
 fn is_text_input_focus(focus: Focus) -> bool {
@@ -2326,7 +2062,6 @@ fn is_text_input_focus(focus: Focus) -> bool {
             | Focus::ChannelSectionAssign
             | Focus::AddMember
             | Focus::RemoveMember
-            | Focus::CreateAgent
             | Focus::ProfileEdit
             | Focus::ProfileAvatarUpload
             | Focus::ContactAdd
@@ -2337,8 +2072,6 @@ fn is_text_input_focus(focus: Focus) -> bool {
             | Focus::RepoCreate
             | Focus::RepoIssueCreate
             | Focus::RepoPatchCreate
-            | Focus::MemoryEdit
-            | Focus::MemoryPatch
             | Focus::SnippetEdit
             | Focus::EmojiEdit
             | Focus::EmojiImport
@@ -2510,20 +2243,6 @@ mod tests {
         assert_eq!(second.len(), 5);
         assert_eq!(first[0], 0);
         assert_eq!(second[0], MAX_EVENTS_PER_FRAME);
-    }
-
-    #[test]
-    fn parses_runtime_assignments() {
-        let values = vec!["goose=nsec1abc".to_string(), "codex=hex".to_string()];
-        let parsed = parse_runtime_assignments(&values).unwrap();
-        assert_eq!(parsed.get("goose").map(String::as_str), Some("nsec1abc"));
-        assert_eq!(parsed.get("codex").map(String::as_str), Some("hex"));
-    }
-
-    #[test]
-    fn rejects_malformed_runtime_assignments() {
-        let values = vec!["goose".to_string()];
-        assert!(parse_runtime_assignments(&values).is_err());
     }
 
     #[test]

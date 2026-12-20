@@ -216,15 +216,6 @@ impl App {
                     .map(|member| member.pubkey.as_str())
                     .collect::<BTreeSet<_>>();
                 let mut candidates: Vec<(&str, &str, &str)> = Vec::new();
-                for agent in self.acp.agents() {
-                    if agent.runtime.managed && nostr_pubkey_uri(&agent.runtime.id).is_some() {
-                        candidates.push((
-                            agent.runtime.label.as_str(),
-                            agent.runtime.id.as_str(),
-                            "agent",
-                        ));
-                    }
-                }
                 for agent in self.available_relay_agents() {
                     if nostr_pubkey_uri(&agent.pubkey).is_some() {
                         candidates.push((agent.name.as_str(), agent.pubkey.as_str(), "relay"));

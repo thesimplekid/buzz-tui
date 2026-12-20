@@ -1,17 +1,14 @@
 # buzz-tui
 
 `buzz-tui` is a standalone Ratatui terminal client for Buzz. It uses
-`buzz-client` for authenticated relay transport and supervises local ACP
-harness processes for agents:
+`buzz-client` for authenticated relay transport:
 
 - Persistent local-first Nostr reads for channels, messages, profile, notes,
   emoji, workflows, memory, and workspace state, with authenticated Buzz
   synchronization and authoritative upstream writes.
-- A TUI-owned local managed-agent store plus built-in runtime templates for
-  Goose, Codex, and Claude Code.
-- `buzz-acp` for local agent harnesses. The TUI can start and stop local ACP
-  harness processes from managed-agent records or directly from discovered
-  Goose, Codex, and Claude Code runtimes.
+- Relay-directory agent discovery, presence/status inspection, DM opens,
+  composer mentions, channel bot invites, and read-only decrypted memory
+  inspection for agents you own.
 
 This keeps the terminal app independent of the `buzz` CLI binary while sharing
 the relay event model and authenticated transport from one exact
@@ -25,8 +22,7 @@ Build the TUI:
 cargo build --locked
 ```
 
-Then run it against a relay. `buzz-acp` must be on `PATH`, or supplied with
-`--acp-bin`:
+Then run it against a relay:
 
 ```bash
 just run --relay http://localhost:3000
@@ -42,10 +38,7 @@ that process without replacing it.
 Or run the binary directly:
 
 ```bash
-BUZZ_RELAY_URL=http://localhost:3000 \
-cargo run --locked -- \
-  --acp-bin /path/to/buzz-acp \
-  --mcp-command /path/to/buzz-dev-mcp
+BUZZ_RELAY_URL=http://localhost:3000 cargo run --locked
 ```
 
 ## Releases and compatibility
@@ -56,9 +49,7 @@ shared transport (`crates/buzz-client`) and pairing
 (`crates/buzz-pairing-client`) crates live in this workspace.
 
 GitHub releases include fully statically linked Linux bundles for x86_64 and
-aarch64, plus a `SHA256SUMS` file containing `buzz-tui`. Optional ACP harness
-and MCP server executables (`--acp-bin` and `--mcp-command`) are provided
-externally when using local agents.
+aarch64, plus a `SHA256SUMS` file containing `buzz-tui`.
 
 ### Install a release
 
@@ -98,11 +89,6 @@ Run `buzz-tui` against a Buzz relay:
 buzz-tui --relay https://your-buzz-relay.example
 ```
 
-If you supervise local ACP agents, pass `--acp-bin /path/to/acp-harness` (or
-place `buzz-acp` on `PATH`) and optionally `--mcp-command /path/to/mcp-server`.
-Agent runtimes such as Goose, Codex, or Claude Code must still be installed and
-authenticated separately.
-
 To build the same bundle locally:
 
 ```bash
@@ -117,15 +103,7 @@ Source releases and issue tracking live at
 
 Useful options:
 
-- `--relay`: HTTP relay URL; converted to `ws://` or `wss://` for `buzz-acp`.
-- `--acp-bin`: path to the `buzz-acp` harness.
-- `--mcp-command`: optional MCP server command exposed to started agents.
-  Overrides any agent or runtime-specific MCP default.
-- `--agent-key id=value`: private key override for one ACP entry. With managed
-  agents, `id` is the agent pubkey; in runtime fallback mode, it is a runtime ID
-  such as `goose`, `codex`, or `claude`.
-- `--agent-auth-tag id=value`: auth tag override for one ACP entry. This can be
-  repeated alongside `--agent-key`.
+- `--relay`: HTTP relay URL.
 - `--refresh-interval`: seconds between non-blocking safety refreshes (default
   60). Active reads and live subscriptions synchronize independently; set this
   to `0` to disable the safety poll.
@@ -138,11 +116,6 @@ Useful options:
 - `--identity-file`: fallback identity path when the OS keyring is unavailable.
   Defaults to `$BUZZ_TUI_IDENTITY_FILE`, then the Buzz directory under
   `$XDG_CONFIG_HOME` or `~/.config`.
-
-`--acp-bin` may also point at an externally supplied ACP wrapper. The TUI passes
-the normal managed-agent arguments and environment through to that command;
-process containment and host-path policy remain the wrapper operator's
-responsibility.
 
 ## Local relay cache
 
@@ -223,8 +196,8 @@ validation limits.
   across launches and workspaces; views that require a detail panel reveal it
   temporarily.
 - `Up` / `Down`: move within the focused panel.
-- `Enter`: open a channel, open a thread, send the composer, or toggle the
-  selected ACP runtime.
+- `Enter`: open a channel, open a thread, send the composer, or open a DM with
+  the selected relay agent.
 - `y`: copy the selected timeline/feed/Pulse message body to the terminal
   clipboard.
 - `y`: while the sidebar is focused, copy the selected conversation's full
@@ -261,7 +234,7 @@ validation limits.
 - `T`: load the Pulse timeline from recent kind-1 notes published by your
   selected Pulse source. Use `Up` / `Down` to move through notes.
 - `S`: while Pulse is focused, cycle Pulse source through people you follow,
-  your own notes, and managed-agent notes.
+  your own notes, and available relay-agent notes.
 - `c`: while Pulse is active, compose a new social note instead of a channel
   message.
 - `R`: while Pulse is active, reply to the selected note.
@@ -275,10 +248,9 @@ validation limits.
 - `A`: when the repos panel is focused, announce or update a repository. The
   editor uses `Tab` / `Shift+Tab` to move through id, name, description, clone
   URLs, web URL, and relay fields.
-- `M`: load decrypted memory for the selected managed agent. Select a managed
-  agent in the ACP runtime panel first; use `Up` / `Down` to move through
-  memory slugs. Use `A` to create a memory, `E` to edit the selected memory,
-  and `D` to tombstone it.
+- `M`: load decrypted read-only memory for the selected relay agent you own.
+  Select an owned agent in the Agents panel first; use `Up` / `Down` to move
+  through memory slugs and `H` to check the selected entry's SHA-256 hash.
 - `Y`: load the custom emoji palette. My emoji are listed first, followed by
   workspace emoji from other members. Press `Enter` to react to the selected
   timeline/feed/Pulse item with the selected custom emoji.
@@ -360,22 +332,13 @@ validation limits.
   reaction on the selected message.
 - `]` / `[`: when the timeline or feed is focused, upvote or downvote the
   selected forum post/comment.
-- `a`: focus the ACP runtime panel and show the selected agent's log/details.
-- `Enter`: when the ACP runtime panel is focused, start or stop the selected
-  runtime. Local harness exits show the last exit code or signal in the detail
-  panel.
-- `A`: when the ACP runtime panel is focused on a runtime template, create a
-  managed agent from it. Type a name, optionally set model, system prompt, and
-  max output token fields with `Tab`, choose its response policy with `F3`,
-  optionally enter allowlist pubkeys, toggle start-on-launch with `F2`, toggle
-  threaded direct mentions with `F4`, cycle thinking effort with `F5`, and
-  press `Enter`. Thinking effort and token limits are forwarded to harnesses
-  through their normalized env vars (`BUZZ_AGENT_*`, `GOOSE_*`).
-- `D`: when the ACP runtime panel is focused on a managed agent, stop it if
-  needed and delete its local record.
-- `s`: when the ACP runtime panel is focused, toggle start-on-launch for the
-  selected managed agent.
-- `@`: when the ACP runtime panel is focused on a managed agent, insert that
+- `a`: focus the relay Agents panel and show the selected agent's details and
+  recent turn metrics.
+- `Enter`: when the Agents panel is focused, open a DM with the selected
+  available relay agent.
+- `u`: when the Agents panel is focused, add the selected relay agent to the
+  selected channel as a bot.
+- `@`: when the Agents panel is focused on an available relay agent, insert that
   agent into the channel composer as a visible `@name` mention with a separate
   event `p` tag.
 - `r`: refresh channels, messages, and feed.
@@ -408,8 +371,8 @@ The first terminal surface covers the core collaborative loop:
 - feed inbox views from relay queries, including `mentions`, `needs_action`,
   `activity`, and `agent_activity` filters;
 - feed-result thread opens through normalized `channel_id` fields;
-- Pulse people, mine, and managed-agent timelines from direct relay social and
-  contact queries;
+- Pulse people, mine, and available relay-agent timelines from direct relay
+  social and contact queries;
 - Pulse social note publish/reply through direct relay events;
 - Pulse note upvote/unlike through reaction events;
 - message sending through direct relay events, with thread replies resolved
@@ -427,20 +390,15 @@ The first terminal surface covers the core collaborative loop:
 - channel name/description/topic/purpose/member/policy updates through direct
   relay events;
 - selected-message reaction counts and feed previews from relay queries;
-- local ACP harness toggles from the TUI managed-agent store and built-in
-  runtime templates;
-- selected managed-agent details and log tail from TUI-managed process state;
-- selected managed-agent memory listing, reads, writes, patches, and tombstones
-  through encrypted engram events, using the selected managed agent's stored key
-  and auth tag;
+- relay-directory agent listing, details, DM opens, channel bot adds, and
+  recent decrypted NIP-AM turn metrics (kind 44200) for agents owned by the
+  active key;
+- read-only decrypted memory listing, reads, and SHA-256 hashing for owned
+  relay agents through encrypted engram events;
 - custom emoji workspace palette, add/update/import/remove, export, and
   reactions through direct relay events;
-- managed-agent creation, deletion, and start-on-launch toggles through the
-  local TUI store, including optional model, system prompt, response policy,
-  response allowlist, and start-on-launch flags;
-- managed-agent composer mentions using visible `@name` text plus separate
-  mention `p` tags, matching the desktop client;
-- runtime template toggles for known local ACP adapters.
+- relay-agent composer mentions using visible `@name` text plus separate
+  mention `p` tags, matching the desktop client.
 
 ## Integration Notes
 
@@ -460,36 +418,9 @@ Desktop:
 
 The TUI currently renders section assignments in the flat sidebar.
 
-Managed-agent records are stored in a TUI-owned local JSON file. New agents'
-private keys are stored in the OS keyring when one is available (the
-`system-keyring` cargo feature, enabled by default); the JSON record then only
-holds a `@keyring` sentinel. Headless builds can disable the feature with
-`--no-default-features` to keep keys in the file. On startup, the TUI starts
-records marked `start_on_launch` directly through the local ACP supervisor.
-When records exist, it launches those configured agents with their stored
-relay URL, ACP command, runtime command/args, MCP command, private key,
-auth tag, system prompt, and timeout. Runtime templates remain visible alongside
-managed records so users can create additional managed agents or launch ad hoc
-local harnesses.
-
-Every spawned harness carries a `BUZZ_TUI_AGENT=<pid>` environment marker. On
-Linux, startup sweeps `/proc` for harness process groups whose owning TUI
-process no longer exists and reaps them, mirroring the desktop's stale-harness
-cleanup. The agents panel also shows recent decrypted NIP-AM turn metrics
-(kind 44200) — model, token counts, cost, and stop reason — for managed agents
-owned by the active key.
-
-Restore failures are shown in the TUI status line after startup, and the
-selected managed-agent details panel includes the last recorded lifecycle
-error.
-Local ad hoc ACP harnesses also retain the last observed exit reason from the
-process supervisor, so a runtime that exits unexpectedly shows its exit code,
-signal, or wait error in the details panel.
-Press `s` in the agents panel to toggle whether the selected managed agent is
-started automatically on future TUI launches.
-
-The remaining Desktop-specific gap is full process supervision parity: Desktop
-still has richer provider-backed deployment, persona/team integration, and
-native OS integration under `desktop/src-tauri/src/managed_agents`. Those should
-move behind shared local abstractions incrementally so `buzz-tui` can consume
-them the same way it consumes channels and messages today.
+Identity private keys are stored in the OS keyring when one is available (the
+`system-keyring` cargo feature, enabled by default) and fall back to a
+user-only `tui-identity.key` file. Headless builds can disable the feature with
+`--no-default-features` to keep keys in the file. The Agents panel shows relay
+agents alongside recent decrypted NIP-AM turn metrics (kind 44200) — model,
+token counts, cost, and stop reason — for agents owned by the active key.

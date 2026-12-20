@@ -663,18 +663,6 @@ fn snooze_reminder_event_reuses_d_and_updates_not_before() {
 }
 
 #[test]
-fn relay_http_to_ws_url_accepts_http_inputs() {
-    assert_eq!(
-        relay_http_to_ws_url("https://relay.example/"),
-        "wss://relay.example"
-    );
-    assert_eq!(
-        relay_http_to_ws_url("http://localhost:3000"),
-        "ws://127.0.0.1:3000"
-    );
-}
-
-#[test]
 fn delivery_reconciliation_never_retries_moderation_side_effects() {
     let keys = Keys::generate();
     let ordinary = EventBuilder::new(Kind::TextNote, "hello")

@@ -704,41 +704,6 @@ impl PresenceStatus {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ManagedAgentInfo {
-    pub pubkey: String,
-    pub name: String,
-    pub private_key_nsec: Option<String>,
-    pub auth_tag: Option<String>,
-    pub relay_url: String,
-    pub acp_command: String,
-    pub agent_command: String,
-    pub agent_args: Vec<String>,
-    pub mcp_command: String,
-    pub turn_timeout_seconds: Option<u64>,
-    pub system_prompt: Option<String>,
-    pub model: Option<String>,
-    #[serde(default)]
-    pub thinking_effort: Option<String>,
-    #[serde(default)]
-    pub max_output_tokens: Option<u64>,
-    pub respond_to: String,
-    #[serde(default)]
-    pub respond_to_allowlist: Vec<String>,
-    #[serde(default = "default_reply_placement")]
-    pub reply_placement: String,
-    #[serde(default)]
-    pub start_on_launch: bool,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub pid: Option<u32>,
-    #[serde(default)]
-    pub log_path: Option<String>,
-    #[serde(default)]
-    pub last_error: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RelayAgentInfo {
     pub pubkey: String,
     #[serde(default)]
@@ -779,31 +744,6 @@ pub struct RelayAgentInfo {
     pub health_updated_at: Option<u64>,
     #[serde(default)]
     pub created_at: u64,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ManagedAgentLogInfo {
-    pub pubkey: String,
-    pub log_path: String,
-    pub content: String,
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct CreateManagedAgentOptions {
-    pub name: String,
-    pub runtime: String,
-    pub model: String,
-    pub system_prompt: String,
-    pub respond_to: String,
-    pub respond_to_allowlist: Vec<String>,
-    pub reply_placement: String,
-    pub start_on_launch: bool,
-    pub thinking_effort: Option<String>,
-    pub max_output_tokens: Option<u64>,
-}
-
-pub fn default_reply_placement() -> String {
-    "thread-direct-mentions".to_string()
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

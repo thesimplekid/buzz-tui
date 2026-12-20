@@ -138,9 +138,7 @@ impl App {
             return;
         }
         if let Some(private_key) = self.cli.private_key() {
-            self.cli.set_identity(private_key.clone(), auth_tag.clone());
-            self.acp
-                .update_default_credentials(Some(private_key), auth_tag);
+            self.cli.set_identity(private_key, auth_tag);
         }
         self.identity_input.clear();
         self.focus = Focus::Sidebar;
@@ -155,7 +153,6 @@ impl App {
                 return;
             }
         };
-        self.shutdown_all_agents().await;
         for workspace in &mut self.workspace_config.workspaces {
             workspace.auth_tag = None;
         }
@@ -163,8 +160,7 @@ impl App {
             self.status = format!("identity replacement: {error}");
             return;
         }
-        self.cli.set_identity(secret.clone(), None);
-        self.acp.update_default_credentials(Some(secret), None);
+        self.cli.set_identity(secret, None);
         self.identity_input.clear();
         self.identity_candidate = None;
         self.identity_secret_visible = false;

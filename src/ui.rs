@@ -8,12 +8,10 @@ use ratatui::Frame;
 use buzz_core::kind::KIND_SYSTEM_MESSAGE;
 use chrono::{Local, TimeZone};
 
-use crate::acp::AgentStatus;
 use crate::app::{
     diff_field_label, note_edit_field_label, profile_field_label, repo_create_field_label,
-    AgentCreateField, AgentDisplayEntry, AgentListEntry, App, ChannelScope, CreateChannelField,
-    DiffField, EmojiEditField, Focus, MemoryEditField, MemoryPatchField, NoteEditField,
-    RepoCreateField, RepoIssueField, RepoPatchField, SnippetEditField, TimelineMode,
+    AgentDisplayEntry, App, ChannelScope, CreateChannelField, DiffField, EmojiEditField, Focus,
+    NoteEditField, RepoCreateField, RepoIssueField, RepoPatchField, SnippetEditField, TimelineMode,
     WorkflowApprovalField, MIN_AGENT_PANEL_HEIGHT, MIN_DETAIL_WIDTH, MIN_MESSAGE_DETAIL_HEIGHT,
     MIN_SIDEBAR_WIDTH,
 };
@@ -1181,10 +1179,7 @@ fn draw_side_panel(
         draw_repos(frame, app, area);
         return;
     }
-    if matches!(
-        app.focus,
-        Focus::Memory | Focus::MemoryEdit | Focus::MemoryPatch
-    ) {
+    if app.focus == Focus::Memory {
         draw_memory(frame, app, area);
         return;
     }
@@ -1362,24 +1357,7 @@ fn draw_agents_list(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 format!("  {label}"),
                 Style::new().fg(Color::DarkGray),
             ))),
-            AgentDisplayEntry::Entry(AgentListEntry::Local(agent)) => {
-                let status = if !agent.runtime.available {
-                    "missing"
-                } else {
-                    match agent.status {
-                        AgentStatus::Stopped => "stopped",
-                        AgentStatus::Running => "running",
-                        AgentStatus::Exited => "exited",
-                    }
-                };
-                let spans = vec![
-                    Span::styled(agent.runtime.label.as_str(), Style::new().fg(Color::Yellow)),
-                    Span::raw(" "),
-                    Span::raw(status),
-                ];
-                ListItem::new(Line::from(spans))
-            }
-            AgentDisplayEntry::Entry(AgentListEntry::Relay(agent)) => {
+            AgentDisplayEntry::Entry(agent) => {
                 let available = app.relay_agent_is_available(agent);
                 let status = agent
                     .health_status
@@ -1903,46 +1881,9 @@ fn draw_memory(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         format!("Memory: {}", app.memory_agent_name)
     };
-    if app.focus == Focus::MemoryEdit {
-        let mode = if app.memory_edit_existing {
-            "Edit memory"
-        } else {
-            "New memory"
-        };
-        let text = format!(
-            "{mode}\nagent: {}\nslug: {}\nvalue: {}\n\nTab cycles fields\nEnter saves\nEsc cancels",
-            short_id(&app.memory_agent_pubkey),
-            empty_dash(app.memory_slug.trim()),
-            compact_text(app.memory_value.trim(), 1100)
-        );
-        frame.render_widget(
-            Paragraph::new(text)
-                .wrap(Wrap { trim: false })
-                .block(panel_block(&title, true)),
-            area,
-        );
-        return;
-    }
-    if app.focus == Focus::MemoryPatch {
-        let text = format!(
-            "Patch memory\nagent: {}\nslug: {}\nbase hash: {}\npatch: {}\n\nTab cycles fields\nEnter applies patch\nEsc cancels",
-            short_id(&app.memory_agent_pubkey),
-            empty_dash(app.memory_slug.trim()),
-            empty_dash(app.memory_patch_base_hash.trim()),
-            compact_text(app.memory_patch_content.trim(), 1000)
-        );
-        frame.render_widget(
-            Paragraph::new(text)
-                .wrap(Wrap { trim: false })
-                .block(panel_block(&title, true)),
-            area,
-        );
-        return;
-    }
     let Some(memory) = app.memories.get(app.selected_memory) else {
         frame.render_widget(
-            Paragraph::new("No memories found for selected managed agent\n\nA creates a memory")
-                .block(panel_block(&title, true)),
+            Paragraph::new("No memories found for selected agent").block(panel_block(&title, true)),
             area,
         );
         return;
@@ -1977,7 +1918,7 @@ fn draw_memory(frame: &mut Frame<'_>, app: &App, area: Rect) {
             text.push_str(&format!("\n... {} more", app.memories.len() - 12));
         }
     }
-    text.push_str("\n\nA creates  E edits  H hashes  P patches  D removes selected memory");
+    text.push_str("\n\nH hashes selected memory  Esc returns");
 
     frame.render_widget(
         Paragraph::new(text)
@@ -2825,7 +2766,7 @@ fn turn_metric_line(metric: &crate::client::AgentTurnMetric) -> String {
 }
 
 fn draw_agent_detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let Some(entry) = app.selected_agent_entry() else {
+    let Some(agent) = app.selected_agent_entry() else {
         frame.render_widget(
             Paragraph::new("No agent selected").block(panel_block("Agent", false)),
             area,
@@ -2833,211 +2774,79 @@ fn draw_agent_detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
         return;
     };
 
-    let agent = match entry {
-        AgentListEntry::Local(agent) => agent,
-        AgentListEntry::Relay(agent) => {
-            let available = app.relay_agent_is_available(agent);
-            let mut text = format!(
-                "{}\n{}\nstatus: {}\ntype: {}\nkey: {}",
-                agent.name,
-                if available {
-                    "available remote agent"
-                } else {
-                    "relay-announced agent; unavailable to this identity"
-                },
-                agent.status,
-                agent.agent_type,
-                agent.pubkey
-            );
-            if let Some(respond_to) = agent.respond_to.as_deref() {
-                text.push_str(&format!("\nresponds: {respond_to}"));
-            }
-            if let Some(model) = agent.model.as_deref() {
-                text.push_str(&format!("\nmodel: {model}"));
-            }
-            if let Some(provider) = agent.provider.as_deref() {
-                text.push_str(&format!("\nprovider: {provider}"));
-            }
-            if let Some(persona_id) = agent.persona_id.as_deref() {
-                text.push_str(&format!("\npersona: {persona_id}"));
-            }
-            if let Some(managed_by) = agent.managed_by.as_deref() {
-                text.push_str(&format!("\nmanaged by: {managed_by}"));
-            }
-            if let Some(management_mode) = agent.management_mode.as_deref() {
-                text.push_str(&format!("\nmanagement: {management_mode}"));
-            }
-            if let Some(manager_pubkey) = agent.manager_pubkey.as_deref() {
-                text.push_str(&format!("\nmanager: {}", short_id(manager_pubkey)));
-            }
-            if let Some(health_status) = agent.health_status.as_deref() {
-                text.push_str(&format!("\nfleet health: {health_status}"));
-            }
-            if let Some(restarts) = agent.health_restarts {
-                text.push_str(&format!("\nrestarts: {restarts}"));
-            }
-            if let Some(detail) = agent.health_detail.as_deref() {
-                text.push_str(&format!("\nhealth detail: {detail}"));
-            }
-            if !agent.channels.is_empty() {
-                text.push_str(&format!("\nchannels: {}", agent.channels.join(", ")));
-            }
-            if !agent.capabilities.is_empty() {
-                text.push_str(&format!(
-                    "\ncapabilities: {}",
-                    agent.capabilities.join(", ")
-                ));
-            }
-            if available {
-                text.push_str("\n@: mention in composer");
-            }
-            text.push_str("\nu: add to selected channel as bot");
-            if agent.management_mode.as_deref() == Some("external") {
-                text.push_str("\nlifecycle controls: external");
-            }
-            if !app.agent_log.is_empty() {
-                text.push_str("\n\n");
-                text.push_str(&app.agent_log);
-            }
-            frame.render_widget(
-                Paragraph::new(text)
-                    .wrap(Wrap { trim: false })
-                    .block(panel_block("Remote Agent", false)),
-                area,
-            );
-            return;
-        }
-    };
-
-    let status = match agent.status {
-        AgentStatus::Stopped => "stopped",
-        AgentStatus::Running => "running",
-        AgentStatus::Exited => "exited",
-    };
-    let args = if agent.runtime.args.is_empty() {
-        String::new()
-    } else {
-        format!(" {}", agent.runtime.args.join(" "))
-    };
+    let available = app.relay_agent_is_available(agent);
     let mut text = format!(
-        "{}\n{}\n{}{}\nresponds: {}",
-        agent.runtime.label, status, agent.runtime.command, args, agent.runtime.respond_to
+        "{}\n{}\nstatus: {}\ntype: {}\nkey: {}",
+        agent.name,
+        if available {
+            "available relay agent"
+        } else {
+            "relay-announced agent; unavailable to this identity"
+        },
+        agent.status,
+        agent.agent_type,
+        agent.pubkey
     );
-    if agent.runtime.managed {
-        text.push_str(&format!("\nkey: {}", short_id(&agent.runtime.id)));
-        if let Some(model) = agent.runtime.model.as_deref() {
-            text.push_str(&format!("\nmodel: {model}"));
-        }
-        if let Some(effort) = agent.runtime.thinking_effort.as_deref() {
-            text.push_str(&format!("\nthinking effort: {effort}"));
-        }
-        if let Some(max_output_tokens) = agent.runtime.max_output_tokens {
-            text.push_str(&format!("\nmax output tokens: {max_output_tokens}"));
-        }
-        text.push_str(&format!(
-            "\nstart on launch: {}",
-            if agent.runtime.start_on_launch {
-                "yes"
-            } else {
-                "no"
-            }
-        ));
-        text.push_str(&format!(
-            "\nthread direct mentions: {}",
-            if agent.runtime.reply_placement == "top-level" {
-                "no"
-            } else {
-                "yes"
-            }
-        ));
-        text.push_str("\n@: mention in composer");
-        let turns: Vec<_> = app
-            .agent_turn_metrics
-            .iter()
-            .filter(|metric| metric.agent_pubkey.eq_ignore_ascii_case(&agent.runtime.id))
-            .take(3)
-            .collect();
-        if !turns.is_empty() {
-            text.push_str("\nrecent turns:");
-            for turn in turns {
-                text.push('\n');
-                text.push_str(&turn_metric_line(turn));
-            }
-        }
+    if let Some(respond_to) = agent.respond_to.as_deref() {
+        text.push_str(&format!("\nresponds: {respond_to}"));
     }
-    if app.focus == Focus::CreateAgent {
-        text.push_str("\n\nNew managed agent");
-        text.push_str(&format!("\nruntime: {}", agent.runtime.id));
+    if let Some(model) = agent.model.as_deref() {
+        text.push_str(&format!("\nmodel: {model}"));
+    }
+    if let Some(provider) = agent.provider.as_deref() {
+        text.push_str(&format!("\nprovider: {provider}"));
+    }
+    if let Some(persona_id) = agent.persona_id.as_deref() {
+        text.push_str(&format!("\npersona: {persona_id}"));
+    }
+    if let Some(managed_by) = agent.managed_by.as_deref() {
+        text.push_str(&format!("\nmanaged by: {managed_by}"));
+    }
+    if let Some(management_mode) = agent.management_mode.as_deref() {
+        text.push_str(&format!("\nmanagement: {management_mode}"));
+    }
+    if let Some(manager_pubkey) = agent.manager_pubkey.as_deref() {
+        text.push_str(&format!("\nmanager: {}", short_id(manager_pubkey)));
+    }
+    if let Some(health_status) = agent.health_status.as_deref() {
+        text.push_str(&format!("\nfleet health: {health_status}"));
+    }
+    if let Some(restarts) = agent.health_restarts {
+        text.push_str(&format!("\nrestarts: {restarts}"));
+    }
+    if let Some(detail) = agent.health_detail.as_deref() {
+        text.push_str(&format!("\nhealth detail: {detail}"));
+    }
+    if !agent.channels.is_empty() {
+        text.push_str(&format!("\nchannels: {}", agent.channels.join(", ")));
+    }
+    if !agent.capabilities.is_empty() {
         text.push_str(&format!(
-            "\nname: {}",
-            empty_dash(app.new_agent_name.trim())
-        ));
-        text.push_str(&format!(
-            "\nmodel: {}",
-            empty_dash(app.new_agent_model.trim())
-        ));
-        text.push_str(&format!(
-            "\nthinking effort (F5): {}",
-            if app.new_agent_thinking_effort.is_empty() {
-                "provider default"
-            } else {
-                app.new_agent_thinking_effort.as_str()
-            }
-        ));
-        text.push_str(&format!(
-            "\nmax output tokens: {}",
-            empty_dash(app.new_agent_max_tokens.trim())
-        ));
-        text.push_str(&format!(
-            "\nstart on launch: {}",
-            if app.new_agent_start_on_launch {
-                "yes"
-            } else {
-                "no"
-            }
-        ));
-        text.push_str(&format!("\nrespond to: {}", app.new_agent_respond_to));
-        text.push_str(&format!(
-            "\nthread direct mentions: {}",
-            if app.new_agent_reply_placement == "top-level" {
-                "no"
-            } else {
-                "yes"
-            }
-        ));
-        if !app.new_agent_allowlist.trim().is_empty() {
-            text.push_str(&format!(
-                "\nallowlist: {}",
-                compact_text(app.new_agent_allowlist.trim(), 90)
-            ));
-        }
-        text.push_str(&format!(
-            "\nsystem prompt: {}",
-            empty_dash(app.new_agent_system_prompt.trim())
+            "\ncapabilities: {}",
+            agent.capabilities.join(", ")
         ));
     }
-    if !app.agent_log_path.is_empty() {
-        text.push_str(&format!("\nlog: {}", app.agent_log_path));
+    if available {
+        text.push_str("\nEnter: open DM\n@: mention in composer");
     }
-    if let Some(error) = agent.runtime.last_error.as_deref() {
-        if !error.trim().is_empty() {
-            text.push_str(&format!("\nlast error: {error}"));
+    text.push_str("\nu: add to selected channel as bot");
+    let turns: Vec<_> = app
+        .agent_turn_metrics
+        .iter()
+        .filter(|metric| metric.agent_pubkey.eq_ignore_ascii_case(&agent.pubkey))
+        .take(3)
+        .collect();
+    if !turns.is_empty() {
+        text.push_str("\nrecent turns:");
+        for turn in turns {
+            text.push('\n');
+            text.push_str(&turn_metric_line(turn));
         }
     }
-    if let Some(last_exit) = agent.last_exit.as_deref() {
-        if !last_exit.trim().is_empty() {
-            text.push_str(&format!("\nlast exit: {last_exit}"));
-        }
-    }
-    if !app.agent_log.is_empty() {
-        text.push_str("\n\n");
-        text.push_str(&app.agent_log);
-    }
-
     frame.render_widget(
         Paragraph::new(text)
             .wrap(Wrap { trim: false })
-            .block(panel_block("Agent Log", false)),
+            .block(panel_block("Relay Agent", false)),
         area,
     );
 }
@@ -3061,7 +2870,6 @@ fn draw_composer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let is_add_member = app.focus == Focus::AddMember;
     let is_remove_member = app.focus == Focus::RemoveMember;
     let is_canvas_edit = app.focus == Focus::CanvasEdit;
-    let is_create_agent = app.focus == Focus::CreateAgent;
     let is_profile_edit = app.focus == Focus::ProfileEdit;
     let is_profile_avatar_upload = app.focus == Focus::ProfileAvatarUpload;
     let is_contact_add = app.focus == Focus::ContactAdd;
@@ -3078,12 +2886,9 @@ fn draw_composer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let is_repo_create = app.focus == Focus::RepoCreate;
     let is_repo_issue_create = app.focus == Focus::RepoIssueCreate;
     let is_repo_patch_create = app.focus == Focus::RepoPatchCreate;
-    let is_memory_edit = app.focus == Focus::MemoryEdit;
-    let is_memory_patch = app.focus == Focus::MemoryPatch;
     let is_emoji_edit = app.focus == Focus::EmojiEdit;
     let is_emoji_import = app.focus == Focus::EmojiImport;
     let is_workspace_add = app.focus == Focus::WorkspaceAdd;
-    let create_agent_title = agent_create_title(app);
     let profile_edit_title = format!("Edit {}", profile_field_label(app.selected_profile_field));
     let channel_create_title = channel_create_title(app);
     let note_edit_title = format!("Note {}", note_edit_field_label(app.note_edit_field));
@@ -3091,11 +2896,6 @@ fn draw_composer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let repo_create_title = format!("Repo {}", repo_create_field_label(app.repo_create_field));
     let repo_issue_title = format!("Issue {}", repo_issue_field_label(app.repo_issue_field));
     let repo_patch_title = format!("Patch {}", repo_patch_field_label(app.repo_patch_field));
-    let memory_edit_title = format!("Memory {}", memory_edit_field_label(app.memory_edit_field));
-    let memory_patch_title = format!(
-        "Memory Patch {}",
-        memory_patch_field_label(app.memory_patch_field)
-    );
     let diff_title = format!("Diff {}", diff_field_label(app.diff_field));
     let emoji_edit_title = format!("Emoji {}", emoji_edit_field_label(app.emoji_edit_field));
     let emoji_import_title = if app.emoji_import_replace {
@@ -3115,8 +2915,6 @@ fn draw_composer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         panel_block(&channel_create_title, true)
     } else if is_direct_message {
         panel_block("New DM", true)
-    } else if is_create_agent {
-        panel_block(&create_agent_title, true)
     } else if is_profile_edit {
         panel_block(&profile_edit_title, true)
     } else if is_profile_avatar_upload {
@@ -3149,10 +2947,6 @@ fn draw_composer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         panel_block(&repo_issue_title, true)
     } else if is_repo_patch_create {
         panel_block(&repo_patch_title, true)
-    } else if is_memory_edit {
-        panel_block(&memory_edit_title, true)
-    } else if is_memory_patch {
-        panel_block(&memory_patch_title, true)
     } else if is_emoji_edit {
         panel_block(&emoji_edit_title, true)
     } else if is_emoji_import {
@@ -3221,13 +3015,6 @@ fn draw_composer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             "Type a 64-char pubkey, Enter to open DM"
         } else {
             &app.dm_pubkey
-        }
-    } else if is_create_agent {
-        let current = agent_create_current_text(app);
-        if current.is_empty() {
-            agent_create_placeholder(app)
-        } else {
-            current
         }
     } else if is_profile_edit {
         if app.profile_input.is_empty() {
@@ -3327,20 +3114,6 @@ fn draw_composer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         let current = repo_patch_current_text(app);
         if current.is_empty() {
             repo_patch_placeholder(app.repo_patch_field)
-        } else {
-            current
-        }
-    } else if is_memory_edit {
-        let current = memory_edit_current_text(app);
-        if current.is_empty() {
-            memory_edit_placeholder(app.memory_edit_field)
-        } else {
-            current
-        }
-    } else if is_memory_patch {
-        let current = memory_patch_current_text(app);
-        if current.is_empty() {
-            memory_patch_placeholder(app.memory_patch_field)
         } else {
             current
         }
@@ -3593,18 +3366,6 @@ fn extract_memory_refs(value: &str) -> Vec<String> {
     refs
 }
 
-fn agent_create_title(app: &App) -> String {
-    let field = match app.new_agent_field {
-        AgentCreateField::Name => "Name",
-        AgentCreateField::Model => "Model",
-        AgentCreateField::SystemPrompt => "System Prompt",
-        AgentCreateField::MaxTokens => "Max Output Tokens",
-        AgentCreateField::RespondTo => "Respond To",
-        AgentCreateField::Allowlist => "Allowlist",
-    };
-    format!("New Agent: {field}")
-}
-
 fn workflow_approval_title(app: &App) -> String {
     let decision = if app.workflow_approval_approved {
         "Approve"
@@ -3675,32 +3436,6 @@ fn channel_create_placeholder(field: CreateChannelField) -> &'static str {
         CreateChannelField::JoinPolicy => "F5 cycles open or announce",
         CreateChannelField::Expiry => "F4 cycles permanent, 7 days, 1 day, or 1 hour",
         CreateChannelField::Description => "Optional description, Enter to create",
-    }
-}
-
-fn agent_create_current_text(app: &App) -> &str {
-    match app.new_agent_field {
-        AgentCreateField::Name => &app.new_agent_name,
-        AgentCreateField::Model => &app.new_agent_model,
-        AgentCreateField::SystemPrompt => &app.new_agent_system_prompt,
-        AgentCreateField::MaxTokens => &app.new_agent_max_tokens,
-        AgentCreateField::RespondTo => &app.new_agent_respond_to,
-        AgentCreateField::Allowlist => &app.new_agent_allowlist,
-    }
-}
-
-fn agent_create_placeholder(app: &App) -> &'static str {
-    match app.new_agent_field {
-        AgentCreateField::Name => "Type an agent name, Enter to create",
-        AgentCreateField::Model => "Optional model id, Tab for next field",
-        AgentCreateField::SystemPrompt => "Optional system prompt, Tab for next field",
-        AgentCreateField::MaxTokens => {
-            "Optional max output tokens (digits), F5 cycles thinking effort"
-        }
-        AgentCreateField::RespondTo => "F3 cycles owner-only, allowlist, anyone",
-        AgentCreateField::Allowlist => {
-            "Pubkeys separated by commas or spaces; F2 start-on-launch; F4 thread mentions"
-        }
     }
 }
 
@@ -3791,48 +3526,6 @@ fn repo_patch_placeholder(field: RepoPatchField) -> &'static str {
         RepoPatchField::Commit => "Optional commit hash, Tab for next field",
         RepoPatchField::ParentCommit => "Optional parent commit hash, Tab for next field",
         RepoPatchField::Content => "git format-patch content, Enter saves",
-    }
-}
-
-fn memory_edit_field_label(field: MemoryEditField) -> &'static str {
-    match field {
-        MemoryEditField::Slug => "Slug",
-        MemoryEditField::Value => "Value",
-    }
-}
-
-fn memory_edit_current_text(app: &App) -> &str {
-    match app.memory_edit_field {
-        MemoryEditField::Slug => &app.memory_slug,
-        MemoryEditField::Value => &app.memory_value,
-    }
-}
-
-fn memory_edit_placeholder(field: MemoryEditField) -> &'static str {
-    match field {
-        MemoryEditField::Slug => "Memory slug like mem/values/honesty, Enter saves",
-        MemoryEditField::Value => "Memory value, Enter saves",
-    }
-}
-
-fn memory_patch_field_label(field: MemoryPatchField) -> &'static str {
-    match field {
-        MemoryPatchField::BaseHash => "Base Hash",
-        MemoryPatchField::Patch => "Patch",
-    }
-}
-
-fn memory_patch_current_text(app: &App) -> &str {
-    match app.memory_patch_field {
-        MemoryPatchField::BaseHash => &app.memory_patch_base_hash,
-        MemoryPatchField::Patch => &app.memory_patch_content,
-    }
-}
-
-fn memory_patch_placeholder(field: MemoryPatchField) -> &'static str {
-    match field {
-        MemoryPatchField::BaseHash => "sha256 from H or mem hash, Tab for patch",
-        MemoryPatchField::Patch => "Unified diff for selected memory, Enter applies",
     }
 }
 

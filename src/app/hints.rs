@@ -81,19 +81,10 @@ impl App {
             ],
             Focus::Agents => vec![
                 hint("↑/↓ PgUp/Dn", "browse"),
-                hint("Enter", "start/stop"),
-                hint("A", "new"),
-                hint("D", "delete"),
+                hint("Enter", "DM"),
                 hint("@", "mention"),
                 hint("u", "add to channel"),
-            ],
-            Focus::CreateAgent => vec![
-                hint("Tab", "field"),
-                hint("F2", "autostart"),
-                hint("F3", "respond"),
-                hint("F4", "thread"),
-                hint("Enter", "create"),
-                hint("Esc", "cancel"),
+                hint("M", "memory"),
             ],
             Focus::Pulse => vec![
                 hint("PgDn", "read"),
@@ -131,16 +122,8 @@ impl App {
             ],
             Focus::Memory => vec![
                 hint("Enter", "view"),
-                hint("A", "new"),
-                hint("E", "edit"),
                 hint("H", "hash"),
-                hint("P", "patch"),
-                hint("D", "delete"),
-            ],
-            Focus::MemoryPatch => vec![
-                hint("Tab", "field"),
-                hint("Enter", "apply"),
-                hint("Esc", "cancel"),
+                hint("Esc", "back"),
             ],
             Focus::Emoji => vec![
                 hint("A", "add"),

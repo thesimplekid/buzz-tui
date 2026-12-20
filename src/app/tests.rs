@@ -1,6 +1,4 @@
 use super::*;
-use crate::acp::AcpSupervisorConfig;
-use crate::acp::{AgentRuntime, AgentStatus};
 use nostr::Keys;
 
 pub(crate) fn test_app() -> App {
@@ -8,21 +6,7 @@ pub(crate) fn test_app() -> App {
     let store_dir = tempfile::tempdir().expect("test store");
     let mut app = App::new(AppConfig {
         cli: BuzzCli::new("http://localhost:3000".to_string(), None, None),
-        acp: AcpSupervisor::new(AcpSupervisorConfig {
-            acp_binary: "buzz-acp".to_string(),
-            relay_url: "ws://localhost:3000".to_string(),
-            runtimes: Vec::new(),
-            default_private_key: None,
-            default_auth_tag: None,
-            default_agent_owner: None,
-            runtime_private_keys: BTreeMap::new(),
-            runtime_auth_tags: BTreeMap::new(),
-            mcp_command: String::new(),
-        }),
-        acp_binary: "buzz-acp".to_string(),
         startup_notice: None,
-        managed_agent_store: ManagedAgentStore::default(),
-        managed_agent_store_path: store_dir.path().join("agents.json"),
         workspace_config,
         workspace_store_path: store_dir.path().join("workspaces.json"),
         identity_store: IdentityStore::new(store_dir.path().join("identity.key")),
@@ -153,34 +137,6 @@ fn test_reminder(id: &str, status: crate::client::ReminderStatus) -> Reminder {
     }
 }
 
-fn test_managed_runtime(id: &str, label: &str) -> AgentRuntime {
-    AgentRuntime {
-        id: id.to_string(),
-        label: label.to_string(),
-        relay_url: Some("ws://localhost:3000".to_string()),
-        acp_command: None,
-        command: "echo".to_string(),
-        args: Vec::new(),
-        model: None,
-        thinking_effort: None,
-        max_output_tokens: None,
-        mcp_command: None,
-        turn_timeout_seconds: None,
-        system_prompt: None,
-        respond_to: "owner-only".to_string(),
-        respond_to_allowlist: Vec::new(),
-        reply_placement: "thread-direct-mentions".to_string(),
-        managed: true,
-        start_on_launch: false,
-        initial_status: AgentStatus::Stopped,
-        available: true,
-        install_hint: String::new(),
-        last_error: None,
-        log_path: None,
-        repos_dir: None,
-    }
-}
-
 fn test_relay_agent(pubkey: &str, name: &str) -> RelayAgentInfo {
     RelayAgentInfo {
         pubkey: pubkey.to_string(),
@@ -296,8 +252,8 @@ fn insert_selected_agent_mention_keeps_pubkey_out_of_composer() {
     const AGENT: &str = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
     let mut app = test_app();
     app.channels = vec![test_channel("one", "one")];
-    app.acp
-        .upsert_runtime(test_managed_runtime(AGENT, "Helper"), None, None);
+    app.joined_channel_ids.insert("one".to_string());
+    app.relay_agents = vec![test_relay_agent(AGENT, "Helper")];
 
     app.insert_selected_agent_mention();
 
@@ -354,30 +310,6 @@ fn insert_selected_contact_mention_keeps_pubkey_out_of_composer() {
 }
 
 #[test]
-fn agent_entries_exclude_relay_matches_already_managed_locally() {
-    const LOCAL: &str = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
-    const RELAY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let mut app = test_app();
-    app.joined_channel_ids.insert("one".to_string());
-    app.acp
-        .upsert_runtime(test_managed_runtime(LOCAL, "Local"), None, None);
-    app.relay_agents = vec![
-        test_relay_agent(LOCAL, "Local Relay"),
-        test_relay_agent(RELAY, "Relay Only"),
-    ];
-
-    let entries = app.agent_entries();
-
-    assert_eq!(entries.len(), 2);
-    assert!(matches!(entries[0], AgentListEntry::Local(_)));
-    assert!(matches!(entries[1], AgentListEntry::Relay(_)));
-    assert!(matches!(
-        entries[1],
-        AgentListEntry::Relay(agent) if agent.pubkey == RELAY
-    ));
-}
-
-#[test]
 fn agent_entries_include_unavailable_relay_agents() {
     let mut app = test_app();
     app.joined_channel_ids.insert("one".to_string());
@@ -392,26 +324,20 @@ fn agent_entries_include_unavailable_relay_agents() {
 
     assert!(matches!(
         entries.as_slice(),
-        [
-            AgentListEntry::Relay(available),
-            AgentListEntry::Relay(unshared),
-            AgentListEntry::Relay(owner_only),
-        ] if available.name == "Available"
-            && unshared.name == "Unshared"
-            && owner_only.name == "Owner only"
+        [available, unshared, owner_only]
+            if available.name == "Available"
+                && unshared.name == "Unshared"
+                && owner_only.name == "Owner only"
     ));
     assert_eq!(app.available_relay_agents().count(), 1);
 }
 
 #[test]
-fn agent_display_entries_separate_local_available_and_other_relay_sections() {
-    const LOCAL: &str = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
+fn agent_display_entries_separate_available_and_other_relay_sections() {
     const RELAY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let mut app = test_app();
     app.joined_channel_ids.insert("one".to_string());
-    app.acp
-        .upsert_runtime(test_managed_runtime(LOCAL, "Local"), None, None);
     let mut other = test_relay_agent(OTHER, "Other");
     other.respond_to = Some("owner-only".to_string());
     app.relay_agents = vec![other, test_relay_agent(RELAY, "Relay Only")];
@@ -421,18 +347,16 @@ fn agent_display_entries_separate_local_available_and_other_relay_sections() {
     assert!(matches!(
         entries.as_slice(),
         [
-            AgentDisplayEntry::Header("Local ACP agents"),
-            AgentDisplayEntry::Entry(AgentListEntry::Local(_)),
             AgentDisplayEntry::Header("Available relay agents"),
-            AgentDisplayEntry::Entry(AgentListEntry::Relay(available)),
+            AgentDisplayEntry::Entry(available),
             AgentDisplayEntry::Header("Other announced agents"),
-            AgentDisplayEntry::Entry(AgentListEntry::Relay(other)),
+            AgentDisplayEntry::Entry(other),
         ] if available.pubkey == RELAY && other.pubkey == OTHER
     ));
+    app.selected_agent = 0;
+    assert_eq!(app.selected_agent_display_index(), Some(1));
     app.selected_agent = 1;
     assert_eq!(app.selected_agent_display_index(), Some(3));
-    app.selected_agent = 2;
-    assert_eq!(app.selected_agent_display_index(), Some(5));
 }
 
 #[test]
@@ -448,10 +372,10 @@ fn agent_arrow_navigation_moves_through_long_relay_directory() {
     }
 
     assert_eq!(app.selected_agent, 20);
-    assert_eq!(app.selected_agent_display_index(), Some(23));
+    assert_eq!(app.selected_agent_display_index(), Some(21));
     assert!(matches!(
         app.selected_agent_entry(),
-        Some(AgentListEntry::Relay(agent)) if agent.name == "Relay Agent 20"
+        Some(agent) if agent.name == "Relay Agent 20"
     ));
 
     app.move_agent_selection(-1);
@@ -490,7 +414,7 @@ fn unavailable_relay_agent_is_visible_but_cannot_be_mentioned() {
 
     assert!(matches!(
         app.agent_entries().as_slice(),
-        [AgentListEntry::Relay(agent)] if agent.name == "Private Helper"
+        [agent] if agent.name == "Private Helper"
     ));
 
     app.insert_selected_agent_mention();
@@ -503,35 +427,17 @@ fn unavailable_relay_agent_is_visible_but_cannot_be_mentioned() {
 }
 
 #[tokio::test]
-async fn relay_only_agent_local_controls_are_gated() {
+async fn unowned_relay_agent_memory_is_gated() {
     const AGENT: &str = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
     let mut app = test_app();
     app.joined_channel_ids.insert("one".to_string());
     app.relay_agents = vec![test_relay_agent(AGENT, "Relay Helper")];
     app.selected_agent = 0;
-
-    app.toggle_selected_agent().await;
-    assert!(app.status.contains("local controls are disabled"));
 
     app.focus_memory().await;
-    assert_eq!(app.status, "Select a managed agent before opening memory");
-}
-
-#[tokio::test]
-async fn relay_only_agent_delete_and_autostart_are_gated() {
-    const AGENT: &str = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
-    let mut app = test_app();
-    app.joined_channel_ids.insert("one".to_string());
-    app.relay_agents = vec![test_relay_agent(AGENT, "Relay Helper")];
-    app.selected_agent = 0;
-
-    app.delete_selected_managed_agent().await;
-    assert_eq!(app.status, "Only local managed agents can be deleted");
-
-    app.toggle_selected_agent_autostart().await;
     assert_eq!(
         app.status,
-        "Start-on-launch is only available for local managed agents"
+        "Select an owned relay agent before opening memory"
     );
 }
 
@@ -906,8 +812,7 @@ fn author_label_prefers_human_labels_over_short_pubkey() {
         relay_url: String::new(),
         petname: "Ada".to_string(),
     });
-    app.acp
-        .upsert_runtime(test_managed_runtime(AGENT, "cdk-review-agent"), None, None);
+    app.relay_agents = vec![test_relay_agent(AGENT, "cdk-review-agent")];
     app.author_profiles.insert(
         PROFILE.to_string(),
         UserProfile {
@@ -927,8 +832,8 @@ fn author_label_prefers_human_labels_over_short_pubkey() {
 fn mention_completion_keeps_pubkey_out_of_composer() {
     let mut app = test_app();
     let pubkey = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
-    app.acp
-        .upsert_runtime(test_managed_runtime(pubkey, "cdk-review-agent"), None, None);
+    app.joined_channel_ids.insert("one".to_string());
+    app.relay_agents = vec![test_relay_agent(pubkey, "cdk-review-agent")];
 
     for ch in "ask @cdk".chars() {
         app.composer_push(ch);
@@ -996,12 +901,13 @@ fn mention_completion_hides_unreachable_relay_agents() {
 #[test]
 fn mention_completion_preserves_same_name_agents_by_pubkey() {
     let mut app = test_app();
-    let local_pubkey = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
-    let relay_pubkey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    app.acp
-        .upsert_runtime(test_managed_runtime(local_pubkey, "Helper"), None, None);
+    let first_pubkey = "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
+    let second_pubkey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     app.joined_channel_ids.insert("one".to_string());
-    app.relay_agents = vec![test_relay_agent(relay_pubkey, "Helper")];
+    app.relay_agents = vec![
+        test_relay_agent(first_pubkey, "Helper"),
+        test_relay_agent(second_pubkey, "Helper"),
+    ];
 
     for ch in "ask @helper".chars() {
         app.composer_push(ch);
@@ -1014,8 +920,8 @@ fn mention_completion_preserves_same_name_agents_by_pubkey() {
         .filter_map(|item| item.mention_pubkey.as_deref())
         .collect::<Vec<_>>();
     assert_eq!(mention_pubkeys.len(), 2);
-    assert!(mention_pubkeys.contains(&local_pubkey));
-    assert!(mention_pubkeys.contains(&relay_pubkey));
+    assert!(mention_pubkeys.contains(&first_pubkey));
+    assert!(mention_pubkeys.contains(&second_pubkey));
     let displays = completion
         .matches
         .iter()
@@ -2760,14 +2666,6 @@ fn parse_contact_input_accepts_petname_without_relay() {
 }
 
 #[test]
-fn parse_agent_allowlist_splits_commas_and_whitespace() {
-    assert_eq!(
-        parse_agent_allowlist("abc, def\n ghi"),
-        vec!["abc".to_string(), "def".to_string(), "ghi".to_string()]
-    );
-}
-
-#[test]
 fn parse_note_tags_splits_commas_and_whitespace() {
     assert_eq!(
         parse_note_tags("release, changelog docs"),
@@ -2894,39 +2792,11 @@ async fn live_relay_smoke_exercises_tui_paths() {
 
     let temp_dir = std::env::temp_dir().join(format!("buzz-tui-live-smoke-{suffix}"));
     std::fs::create_dir_all(&temp_dir).unwrap();
-    let acp_script = temp_dir.join("sleep-acp.sh");
-    std::fs::write(&acp_script, "#!/bin/sh\nsleep 30\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = std::fs::metadata(&acp_script).unwrap().permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&acp_script, permissions).unwrap();
-    }
-
-    let managed_runtime = test_managed_runtime("managed-smoke", "Managed Smoke");
-    let mut runtime_keys = BTreeMap::new();
-    runtime_keys.insert("managed-smoke".to_string(), private_key.clone());
-    let acp = AcpSupervisor::new(AcpSupervisorConfig {
-        acp_binary: acp_script.display().to_string(),
-        relay_url: crate::client::relay_http_to_ws_url(&relay),
-        runtimes: vec![managed_runtime],
-        default_private_key: Some(private_key.clone()),
-        default_auth_tag: None,
-        default_agent_owner: None,
-        runtime_private_keys: runtime_keys,
-        runtime_auth_tags: BTreeMap::new(),
-        mcp_command: String::new(),
-    });
 
     let workspace_store = temp_dir.join("workspaces.json");
     let mut app = App::new(AppConfig {
         cli: cli.clone(),
-        acp,
-        acp_binary: acp_script.display().to_string(),
         startup_notice: None,
-        managed_agent_store: ManagedAgentStore::default(),
-        managed_agent_store_path: temp_dir.join("agents.json"),
         workspace_config: WorkspaceConfig::with_default(&relay),
         workspace_store_path: workspace_store,
         identity_store: IdentityStore::new(temp_dir.join("identity.key")),
@@ -2971,49 +2841,9 @@ async fn live_relay_smoke_exercises_tui_paths() {
         .workspace_config
         .add_workspace("smoke workspace", &relay)
         .expect("add smoke workspace");
-    app.apply_workspace_session(
-        new_workspace_id.clone(),
-        cli.clone(),
-        AcpSupervisor::new(AcpSupervisorConfig {
-            acp_binary: acp_script.display().to_string(),
-            relay_url: crate::client::relay_http_to_ws_url(&relay),
-            runtimes: Vec::new(),
-            default_private_key: Some(private_key.clone()),
-            default_auth_tag: None,
-            default_agent_owner: None,
-            runtime_private_keys: BTreeMap::new(),
-            runtime_auth_tags: BTreeMap::new(),
-            mcp_command: String::new(),
-        }),
-        None,
-    )
-    .await;
+    app.apply_workspace_session(new_workspace_id.clone(), cli.clone(), None)
+        .await;
     assert_eq!(app.workspace_config.active_id, new_workspace_id);
-
-    let mut runtime_keys = BTreeMap::new();
-    runtime_keys.insert("managed-smoke".to_string(), private_key.clone());
-    app.acp = AcpSupervisor::new(AcpSupervisorConfig {
-        acp_binary: acp_script.display().to_string(),
-        relay_url: crate::client::relay_http_to_ws_url(&relay),
-        runtimes: vec![test_managed_runtime("managed-smoke", "Managed Smoke")],
-        default_private_key: Some(private_key),
-        default_auth_tag: None,
-        default_agent_owner: None,
-        runtime_private_keys: runtime_keys,
-        runtime_auth_tags: BTreeMap::new(),
-        mcp_command: String::new(),
-    });
-    app.selected_agent = 0;
-    app.toggle_selected_agent().await;
-    assert_eq!(
-        app.acp.agent_at(0).map(|agent| agent.status),
-        Some(AgentStatus::Running)
-    );
-    app.toggle_selected_agent().await;
-    assert_eq!(
-        app.acp.agent_at(0).map(|agent| agent.status),
-        Some(AgentStatus::Stopped)
-    );
 }
 
 #[test]

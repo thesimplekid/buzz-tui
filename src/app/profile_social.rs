@@ -98,13 +98,12 @@ impl App {
 
     async fn load_agent_pulse_notes(&self) -> (Vec<Message>, usize, String) {
         let agent_pubkeys = self
-            .acp
-            .agents()
-            .filter(|agent| agent.runtime.managed && is_hex64(&agent.runtime.id))
-            .map(|agent| agent.runtime.id.clone())
+            .available_relay_agents()
+            .filter(|agent| is_hex64(&agent.pubkey))
+            .map(|agent| agent.pubkey.clone())
             .collect::<Vec<_>>();
         if agent_pubkeys.is_empty() {
-            return (Vec::new(), 0, "Pulse has no managed agents".to_string());
+            return (Vec::new(), 0, "Pulse has no available agents".to_string());
         }
 
         let mut notes = Vec::new();
@@ -115,11 +114,7 @@ impl App {
                 Err(_) => failures += 1,
             }
         }
-        (
-            notes,
-            failures,
-            "No managed-agent Pulse notes found".to_string(),
-        )
+        (notes, failures, "No agent Pulse notes found".to_string())
     }
 
     pub async fn focus_profile(&mut self) {

@@ -6,8 +6,8 @@ use buzz_client::{
     BuzzClient, BuzzClientConfig, BuzzIdentity, ClientError, RelayMessage, RelaySubscription,
 };
 use buzz_core::engram::{
-    self, conversation_key, d_tag as engram_d_tag, normalize_slug, select_head,
-    validate_and_decrypt, Body,
+    conversation_key, d_tag as engram_d_tag, normalize_slug, select_head, validate_and_decrypt,
+    Body,
 };
 use buzz_core::kind::{
     KIND_AGENT_ENGRAM, KIND_AGENT_PROFILE, KIND_CANVAS, KIND_CONTACT_LIST, KIND_DM_HIDE,
@@ -2818,142 +2818,6 @@ impl TuiRelayClient {
         Ok(sha256_hex(&value))
     }
 
-    pub async fn patch_memory(
-        &self,
-        slug: &str,
-        patch_text: &str,
-        base_hash: &str,
-        allow_empty: bool,
-    ) -> Result<String, RelayClientError> {
-        let owner = self.auth_tag_owner().unwrap_or_else(|| self.public_key());
-        let slug = normalize_slug(slug)
-            .map_err(|error| RelayClientError::Builder(format!("invalid slug: {error}")))?;
-        if base_hash.len() != 64 || !base_hash.chars().all(|ch| ch.is_ascii_hexdigit()) {
-            return Err(RelayClientError::Builder(
-                "base hash must be a 64-character sha256 hex digest".to_string(),
-            ));
-        }
-        if patch_text.trim().is_empty() {
-            return Err(RelayClientError::Builder("patch is empty".to_string()));
-        }
-        let file_header_count = patch_text
-            .lines()
-            .filter(|line| line.starts_with("--- "))
-            .count();
-        if file_header_count > 1 {
-            return Err(RelayClientError::Builder(format!(
-                "multi-file patch not supported (found {file_header_count} file headers)"
-            )));
-        }
-
-        let agent = self.public_key();
-        let (head, body) = self
-            .authoritative()
-            .fetch_memory_head(&agent, &owner, &slug)
-            .await?;
-        let current = match body {
-            Some(Body::Memory {
-                value: Some(value), ..
-            }) => value,
-            Some(Body::Core { profile }) => profile,
-            Some(Body::Memory { value: None, .. }) | None => {
-                return Err(RelayClientError::Builder(format!(
-                    "memory not found: {slug}"
-                )))
-            }
-        };
-        let actual_hash = sha256_hex(&current);
-        if actual_hash != base_hash.to_ascii_lowercase() {
-            return Err(RelayClientError::Builder(format!(
-                "memory changed since patch base (expected {base_hash}, got {actual_hash})"
-            )));
-        }
-
-        let patch = diffy::Patch::from_str(patch_text)
-            .map_err(|error| RelayClientError::Builder(format!("malformed patch: {error}")))?;
-        let new_value = diffy::apply(&current, &patch).map_err(|error| {
-            RelayClientError::Builder(format!("patch did not apply cleanly: {error}"))
-        })?;
-        if new_value.is_empty() && !allow_empty {
-            return Err(RelayClientError::Builder(
-                "refusing to write empty memory value".to_string(),
-            ));
-        }
-        let body = if slug == engram::CORE_SLUG {
-            Body::Core {
-                profile: new_value.clone(),
-            }
-        } else {
-            Body::Memory {
-                slug: slug.clone(),
-                value: Some(new_value.clone()),
-            }
-        };
-        let created_at = engram::monotonic_created_at(
-            Timestamp::now().as_secs(),
-            head.map(|event| event.created_at.as_secs()),
-        );
-        let event = engram::build_event(&self.keys, &owner, &body, created_at)
-            .map_err(|error| RelayClientError::Builder(error.to_string()))?;
-        let response = self.submit_event(&event).await?;
-        let accepted = response
-            .get("accepted")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let message = response
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !accepted {
-            return Err(RelayClientError::Builder(format!(
-                "relay rejected memory patch: {message}"
-            )));
-        }
-        if message == "duplicate" || message.starts_with("duplicate:") {
-            return Err(RelayClientError::Builder(
-                "memory patch was dominated by a newer head".to_string(),
-            ));
-        }
-        Ok(sha256_hex(&new_value))
-    }
-
-    pub async fn set_memory(&self, slug: &str, value: &str) -> Result<(), RelayClientError> {
-        let owner = self.auth_tag_owner().unwrap_or_else(|| self.public_key());
-        let slug = normalize_slug(slug)
-            .map_err(|error| RelayClientError::Builder(format!("invalid slug: {error}")))?;
-        let body = if slug == engram::CORE_SLUG {
-            Body::Core {
-                profile: value.to_string(),
-            }
-        } else {
-            Body::Memory {
-                slug: slug.clone(),
-                value: Some(value.to_string()),
-            }
-        };
-        self.write_memory_body(&owner, &slug, body).await
-    }
-
-    pub async fn remove_memory(&self, slug: &str) -> Result<(), RelayClientError> {
-        let owner = self.auth_tag_owner().unwrap_or_else(|| self.public_key());
-        let slug = normalize_slug(slug)
-            .map_err(|error| RelayClientError::Builder(format!("invalid slug: {error}")))?;
-        if slug == engram::CORE_SLUG {
-            return Err(RelayClientError::Builder(
-                "core cannot be tombstoned".to_string(),
-            ));
-        }
-        self.write_memory_body(
-            &owner,
-            &slug,
-            Body::Memory {
-                slug: slug.clone(),
-                value: None,
-            },
-        )
-        .await
-    }
-
     pub fn build_read_state_event(
         &self,
         client_id: &str,
@@ -3355,11 +3219,6 @@ impl TuiRelayClient {
         self.submit_event(&event).await
     }
 
-    fn auth_tag_owner(&self) -> Option<PublicKey> {
-        let owner = self.shared.auth_tag()?.as_slice().get(1)?;
-        PublicKey::from_hex(owner).ok()
-    }
-
     async fn fetch_memory_head(
         &self,
         agent: &PublicKey,
@@ -3406,45 +3265,6 @@ impl TuiRelayClient {
             .find(|(event, _)| event.id == head.id)
             .map(|(_, body)| body);
         Ok((Some(head), body))
-    }
-
-    async fn write_memory_body(
-        &self,
-        owner: &PublicKey,
-        slug: &str,
-        body: Body,
-    ) -> Result<(), RelayClientError> {
-        let agent = self.public_key();
-        let (head, _) = self
-            .authoritative()
-            .fetch_memory_head(&agent, owner, slug)
-            .await?;
-        let created_at = engram::monotonic_created_at(
-            Timestamp::now().as_secs(),
-            head.map(|event| event.created_at.as_secs()),
-        );
-        let event = engram::build_event(&self.keys, owner, &body, created_at)
-            .map_err(|error| RelayClientError::Builder(error.to_string()))?;
-        let response = self.submit_event(&event).await?;
-        let accepted = response
-            .get("accepted")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let message = response
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !accepted {
-            return Err(RelayClientError::Builder(format!(
-                "relay rejected memory event: {message}"
-            )));
-        }
-        if message == "duplicate" || message.starts_with("duplicate:") {
-            return Err(RelayClientError::Builder(
-                "memory write was dominated by a newer head".to_string(),
-            ));
-        }
-        Ok(())
     }
 
     async fn find_own_reaction(
@@ -3628,11 +3448,6 @@ impl TuiRelaySubscription {
     pub async fn close(self, _subscription_id: &str) -> Result<(), RelayClientError> {
         self.subscription.cancel().await.map_err(Into::into)
     }
-}
-
-pub fn relay_http_to_ws_url(relay_url: &str) -> String {
-    buzz_client::normalize_relay_ws_url(relay_url)
-        .unwrap_or_else(|_| relay_url.trim().trim_end_matches('/').to_string())
 }
 
 fn format_error_chain(error: &dyn std::error::Error) -> String {

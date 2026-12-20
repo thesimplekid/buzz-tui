@@ -1,4 +1,3 @@
-use crate::acp::AcpSupervisor;
 use crate::app::{clamp_index, App, Focus, TimelineMode};
 use crate::cli::BuzzCli;
 use crate::workspace::{parse_workspace_input, TuiWorkspace};
@@ -31,13 +30,6 @@ impl App {
             .workspaces
             .get(self.selected_workspace)
             .cloned()
-    }
-
-    pub fn active_workspace_repos_dir(&self) -> Option<String> {
-        self.workspace_config
-            .workspaces
-            .get(self.workspace_config.active_index())
-            .and_then(|workspace| workspace.repos_dir.clone())
     }
 
     pub fn add_workspace_from_input(&mut self) {
@@ -101,13 +93,11 @@ impl App {
         &mut self,
         workspace_id: String,
         cli: BuzzCli,
-        acp: AcpSupervisor,
         startup_notice: Option<String>,
     ) {
         self.save_active_channel_draft();
         self.flush_drafts();
         self.cli = cli;
-        self.acp = acp;
         self.workspace_config.set_active(&workspace_id);
         self.selected_workspace = self.workspace_config.active_index();
         if let Err(error) = self.workspace_config.save(&self.workspace_store_path) {
@@ -162,14 +152,10 @@ impl App {
         self.clear_repo_issue_inputs();
         self.clear_repo_patch_inputs();
         self.memories.clear();
-        self.clear_memory_editor();
-        self.clear_memory_patch_inputs();
         self.workspace_emoji.clear();
         self.own_emoji.clear();
         self.clear_emoji_inputs();
         self.clear_emoji_import();
-        self.agent_log.clear();
-        self.agent_log_path.clear();
         self.composer.clear();
         self.composer_mentions.clear();
         self.optimistic_sent_messages.clear();
@@ -201,7 +187,6 @@ impl App {
         self.channel_search_last_query.clear();
         self.clear_new_channel_inputs();
         self.dm_pubkey.clear();
-        self.clear_new_agent_inputs();
         self.channel_action_input.clear();
         self.thread_root = None;
         self.thread_context = None;

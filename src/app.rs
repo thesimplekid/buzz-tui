@@ -1,5 +1,3 @@
-use crate::acp::{AcpSupervisor, AgentProcess};
-use crate::agent_store::ManagedAgentStore;
 use crate::cli::BuzzCli;
 use crate::client::{
     app_data::{
@@ -18,7 +16,6 @@ use crate::client::{
 };
 use crate::identity::IdentityStore;
 use crate::live::{LiveChannelTarget, LiveWorkspaceTarget};
-use crate::memory::selected_agent_memory_identity;
 use crate::refresh::{
     AgentRefreshTarget, ChannelWindowMeta, HydrateResult, HydrateTarget, ReadStateSyncTarget,
     RefreshResult, RefreshTarget, SidebarData,
@@ -86,16 +83,10 @@ pub enum ComposerSubmit {
 }
 
 #[derive(Clone, Copy)]
-pub enum AgentListEntry<'a> {
-    Local(&'a AgentProcess),
-    Relay(&'a RelayAgentInfo),
-}
-
-#[derive(Clone, Copy)]
 pub enum AgentDisplayEntry<'a> {
     Header(&'static str),
     Empty(&'static str),
-    Entry(AgentListEntry<'a>),
+    Entry(&'a RelayAgentInfo),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -129,7 +120,6 @@ pub enum Focus {
     WorkflowApproval,
     Notes,
     NoteEdit,
-    CreateAgent,
     Profile,
     ProfileEdit,
     ProfileAvatarUpload,
@@ -143,8 +133,6 @@ pub enum Focus {
     RepoPatchCreate,
     RepoPullRequests,
     Memory,
-    MemoryEdit,
-    MemoryPatch,
     Emoji,
     EmojiEdit,
     EmojiImport,
@@ -246,18 +234,6 @@ impl ChannelAddPolicy {
             Self::Nobody => Self::Anyone,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MemoryEditField {
-    Slug,
-    Value,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MemoryPatchField {
-    BaseHash,
-    Patch,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -485,16 +461,6 @@ enum RelayMemberInputKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AgentCreateField {
-    Name,
-    Model,
-    SystemPrompt,
-    MaxTokens,
-    RespondTo,
-    Allowlist,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NoteEditField {
     Name,
     Title,
@@ -581,10 +547,6 @@ pub struct App {
     #[cfg(test)]
     test_store_dir: Option<tempfile::TempDir>,
     pub cli: BuzzCli,
-    pub acp: AcpSupervisor,
-    pub acp_binary: String,
-    pub managed_agent_store: ManagedAgentStore,
-    pub managed_agent_store_path: PathBuf,
     pub workspace_config: WorkspaceConfig,
     pub workspace_store_path: PathBuf,
     pub relay_information: Option<RelayInformation>,
@@ -693,13 +655,6 @@ pub struct App {
     pub memory_agent_name: String,
     pub memories: Vec<MemoryEntry>,
     pub selected_memory: usize,
-    pub memory_edit_existing: bool,
-    pub memory_edit_field: MemoryEditField,
-    pub memory_slug: String,
-    pub memory_value: String,
-    pub memory_patch_field: MemoryPatchField,
-    pub memory_patch_base_hash: String,
-    pub memory_patch_content: String,
     pub workspace_emoji: Vec<CustomEmojiEntry>,
     pub own_emoji: Vec<CustomEmojiEntry>,
     pub selected_emoji: usize,
@@ -738,8 +693,6 @@ pub struct App {
     relay_agents_refresh_requested: bool,
     pub agent_turn_metrics: Vec<AgentTurnMetric>,
     pub channel_scope: ChannelScope,
-    pub agent_log: String,
-    pub agent_log_path: String,
     pub composer: String,
     /// Display-name to pubkey mappings selected in the active composer.
     /// Message content stays human-readable; these refs become event `p` tags.
@@ -801,17 +754,6 @@ pub struct App {
     pub new_channel_expiry: NewChannelExpiry,
     pub new_channel_field: CreateChannelField,
     pub dm_pubkey: String,
-    pub new_agent_name: String,
-    pub new_agent_model: String,
-    pub new_agent_system_prompt: String,
-    pub new_agent_respond_to: String,
-    pub new_agent_allowlist: String,
-    pub new_agent_reply_placement: String,
-    pub new_agent_start_on_launch: bool,
-    pub new_agent_thinking_effort: String,
-    pub new_agent_max_tokens: String,
-    pub new_agent_field: AgentCreateField,
-    pub new_agent_runtime_id: Option<String>,
     pub channel_action_input: String,
     pub channel_add_policy: ChannelAddPolicy,
     pub thread_root: Option<String>,
@@ -836,11 +778,7 @@ pub struct App {
 
 pub struct AppConfig {
     pub cli: BuzzCli,
-    pub acp: AcpSupervisor,
-    pub acp_binary: String,
     pub startup_notice: Option<String>,
-    pub managed_agent_store: ManagedAgentStore,
-    pub managed_agent_store_path: PathBuf,
     pub workspace_config: WorkspaceConfig,
     pub workspace_store_path: PathBuf,
     pub identity_store: IdentityStore,
@@ -851,11 +789,7 @@ impl App {
     pub fn new(config: AppConfig) -> Self {
         let AppConfig {
             cli,
-            acp,
-            acp_binary,
             startup_notice,
-            managed_agent_store,
-            managed_agent_store_path,
             workspace_config,
             workspace_store_path,
             identity_store,
@@ -869,10 +803,6 @@ impl App {
             #[cfg(test)]
             test_store_dir: None,
             cli,
-            acp,
-            acp_binary,
-            managed_agent_store,
-            managed_agent_store_path,
             workspace_config,
             workspace_store_path,
             relay_information: None,
@@ -979,13 +909,6 @@ impl App {
             memory_agent_name: String::new(),
             memories: Vec::new(),
             selected_memory: 0,
-            memory_edit_existing: false,
-            memory_edit_field: MemoryEditField::Slug,
-            memory_slug: String::new(),
-            memory_value: String::new(),
-            memory_patch_field: MemoryPatchField::BaseHash,
-            memory_patch_base_hash: String::new(),
-            memory_patch_content: String::new(),
             workspace_emoji: Vec::new(),
             own_emoji: Vec::new(),
             selected_emoji: 0,
@@ -1021,8 +944,6 @@ impl App {
             relay_agents_refresh_requested: layout.agent_panel_visible,
             agent_turn_metrics: Vec::new(),
             channel_scope: ChannelScope::Conversations,
-            agent_log: String::new(),
-            agent_log_path: String::new(),
             composer: String::new(),
             composer_mentions: BTreeMap::new(),
             optimistic_sent_messages: BTreeMap::new(),
@@ -1068,17 +989,6 @@ impl App {
             new_channel_expiry: NewChannelExpiry::Permanent,
             new_channel_field: CreateChannelField::Name,
             dm_pubkey: String::new(),
-            new_agent_name: String::new(),
-            new_agent_model: String::new(),
-            new_agent_system_prompt: String::new(),
-            new_agent_respond_to: "owner-only".to_string(),
-            new_agent_allowlist: String::new(),
-            new_agent_reply_placement: "thread-direct-mentions".to_string(),
-            new_agent_start_on_launch: false,
-            new_agent_thinking_effort: String::new(),
-            new_agent_max_tokens: String::new(),
-            new_agent_field: AgentCreateField::Name,
-            new_agent_runtime_id: None,
             channel_action_input: String::new(),
             channel_add_policy: ChannelAddPolicy::OwnerOnly,
             thread_root: None,
@@ -1201,10 +1111,6 @@ impl App {
 
         if self.focus == Focus::Sidebar {
             self.refresh_selected_channel_details().await;
-        }
-
-        if self.focus == Focus::Agents {
-            self.refresh_selected_agent_log();
         }
 
         if self.focus == Focus::Pulse {
@@ -2093,7 +1999,6 @@ impl App {
                 move_index(&mut self.selected_memory, self.memories.len(), delta);
                 self.refresh_selected_memory_value().await;
             }
-            Focus::MemoryEdit | Focus::MemoryPatch => {}
             Focus::Snippets => {
                 move_index(
                     &mut self.selected_snippet,
@@ -2142,7 +2047,6 @@ impl App {
             | Focus::RemoveMember
             | Focus::Canvas
             | Focus::CanvasEdit
-            | Focus::CreateAgent
             | Focus::ProfileEdit
             | Focus::ProfileAvatarUpload
             | Focus::ContactAdd
@@ -2305,7 +2209,7 @@ impl App {
     }
 
     pub fn agent_panel_effectively_visible(&self) -> bool {
-        self.agent_panel_visible || matches!(self.focus, Focus::Agents | Focus::CreateAgent)
+        self.agent_panel_visible || self.focus == Focus::Agents
     }
 
     fn persist_layout_preferences(&mut self) {
@@ -2325,7 +2229,7 @@ impl App {
             Focus::Composer => self.send_composer().await,
             Focus::Attachment => self.send_attachment().await,
             Focus::Diff => self.send_diff().await,
-            Focus::Agents => self.toggle_selected_agent().await,
+            Focus::Agents => self.open_selected_agent_dm().await,
             Focus::Timeline => self.open_selected_thread().await,
             Focus::Search => self.run_search().await,
             Focus::ChannelSearch => self.activate_channel_search().await,
@@ -2356,7 +2260,6 @@ impl App {
             Focus::Moderation => {}
             Focus::MessageReport => self.submit_message_report().await,
             Focus::NoteEdit => self.save_note().await,
-            Focus::CreateAgent => self.create_managed_agent().await,
             Focus::Profile => self.edit_profile_field(),
             Focus::ProfileEdit => self.save_profile_field().await,
             Focus::ProfileAvatarUpload => self.upload_profile_avatar().await,
@@ -2382,8 +2285,6 @@ impl App {
             Focus::RepoIssueCreate => self.save_repo_issue().await,
             Focus::RepoPatchCreate => self.save_repo_patch().await,
             Focus::Memory => self.refresh_selected_memory_value().await,
-            Focus::MemoryEdit => self.save_memory().await,
-            Focus::MemoryPatch => self.apply_memory_patch().await,
             Focus::Snippets => self.insert_selected_snippet(),
             Focus::SnippetEdit => self.save_snippet(),
             Focus::Drafts => self.open_selected_draft().await,
@@ -3147,8 +3048,8 @@ impl App {
     }
 
     pub async fn focus_memory(&mut self) {
-        let Some((pubkey, name)) = self.selected_managed_agent_identity() else {
-            self.status = "Select a managed agent before opening memory".to_string();
+        let Some((pubkey, name)) = self.selected_owned_agent_identity() else {
+            self.status = "Select an owned relay agent before opening memory".to_string();
             return;
         };
 
@@ -3206,119 +3107,13 @@ impl App {
         }
     }
 
-    pub fn focus_create_memory(&mut self) {
-        if self.memory_agent_pubkey.trim().is_empty() {
-            self.status = "Open a managed agent memory panel first".to_string();
-            return;
-        }
-        self.clear_memory_editor();
-        self.memory_edit_existing = false;
-        self.focus = Focus::MemoryEdit;
-        self.status = "Creating memory".to_string();
-    }
-
-    pub fn focus_edit_memory(&mut self) {
-        let Some(memory) = self.memories.get(self.selected_memory).cloned() else {
-            self.status = "No memory selected".to_string();
-            return;
-        };
-        self.memory_edit_existing = true;
-        self.memory_edit_field = MemoryEditField::Value;
-        self.memory_slug = memory.slug;
-        self.memory_value = memory.value;
-        self.focus = Focus::MemoryEdit;
-        self.status = "Editing memory".to_string();
-    }
-
-    pub fn focus_patch_memory(&mut self) {
-        let Some(memory) = self.memories.get(self.selected_memory).cloned() else {
-            self.status = "No memory selected".to_string();
-            return;
-        };
-        self.clear_memory_patch_inputs();
-        self.memory_slug = memory.slug;
-        self.focus = Focus::MemoryPatch;
-        self.status = "Patching memory; use H first to get the current base hash".to_string();
-    }
-
-    pub async fn save_memory(&mut self) {
-        let slug = self.memory_slug.trim().to_string();
-        if slug.is_empty() {
-            self.status = "Memory slug is empty".to_string();
-            self.memory_edit_field = MemoryEditField::Slug;
-            return;
-        }
-        if self.memory_value.is_empty() {
-            self.status = "Memory value is empty".to_string();
-            self.memory_edit_field = MemoryEditField::Value;
-            return;
-        }
-        let (private_key, auth_tag) =
-            match selected_agent_memory_identity(&self.acp, self.selected_agent) {
-                Ok(identity) => identity,
-                Err(error) => {
-                    self.status = error.to_string();
-                    return;
-                }
-            };
-        match self
-            .set_memory_native(Some(private_key), Some(auth_tag), &slug, &self.memory_value)
-            .await
-        {
-            Ok(()) => {
-                self.clear_memory_editor();
-                self.focus_memory().await;
-                if let Some(index) = self.memories.iter().position(|memory| memory.slug == slug) {
-                    self.selected_memory = index;
-                    self.refresh_selected_memory_value().await;
-                }
-                self.status = format!("Saved memory {slug}");
-            }
-            Err(error) => {
-                self.status = format!("memory save: {error}");
-            }
-        }
-    }
-
-    pub async fn delete_selected_memory(&mut self) {
-        let Some(memory) = self.memories.get(self.selected_memory).cloned() else {
-            self.status = "No memory selected".to_string();
-            return;
-        };
-        if memory.slug == "core" {
-            self.status = "Core memory cannot be tombstoned".to_string();
-            return;
-        }
-        let (private_key, auth_tag) =
-            match selected_agent_memory_identity(&self.acp, self.selected_agent) {
-                Ok(identity) => identity,
-                Err(error) => {
-                    self.status = error.to_string();
-                    return;
-                }
-            };
-        match self
-            .remove_memory_native(Some(private_key), Some(auth_tag), &memory.slug)
-            .await
-        {
-            Ok(()) => {
-                self.memories.remove(self.selected_memory);
-                clamp_index(&mut self.selected_memory, self.memories.len());
-                self.status = format!("Removed memory {}", memory.slug);
-            }
-            Err(error) => {
-                self.status = format!("memory remove: {error}");
-            }
-        }
-    }
-
     pub async fn show_selected_memory_hash(&mut self) {
         let Some(memory) = self.memories.get(self.selected_memory).cloned() else {
             self.status = "No memory selected".to_string();
             return;
         };
         if self.memory_agent_pubkey.trim().is_empty() {
-            self.status = "Open a managed agent memory panel first".to_string();
+            self.status = "Open an owned agent memory panel first".to_string();
             return;
         }
         match self
@@ -3328,91 +3123,6 @@ impl App {
             Ok(hash) => self.status = format!("sha256({}) = {hash}", memory.slug),
             Err(error) => self.status = format!("memory hash: {error}"),
         }
-    }
-
-    pub async fn apply_memory_patch(&mut self) {
-        let slug = self.memory_slug.trim().to_string();
-        if slug.is_empty() {
-            self.status = "Memory slug is empty".to_string();
-            return;
-        }
-        let base_hash = self.memory_patch_base_hash.trim().to_string();
-        if base_hash.is_empty() {
-            self.status = "Base hash is empty".to_string();
-            self.memory_patch_field = MemoryPatchField::BaseHash;
-            return;
-        }
-        let patch = self.memory_patch_content.trim().to_string();
-        if patch.is_empty() {
-            self.status = "Patch is empty".to_string();
-            self.memory_patch_field = MemoryPatchField::Patch;
-            return;
-        }
-        let (private_key, auth_tag) =
-            match selected_agent_memory_identity(&self.acp, self.selected_agent) {
-                Ok(identity) => identity,
-                Err(error) => {
-                    self.status = error.to_string();
-                    return;
-                }
-            };
-        match self
-            .patch_memory_native(Some(private_key), Some(auth_tag), &slug, &patch, &base_hash)
-            .await
-        {
-            Ok(new_hash) => {
-                self.clear_memory_patch_inputs();
-                self.focus_memory().await;
-                if let Some(index) = self.memories.iter().position(|memory| memory.slug == slug) {
-                    self.selected_memory = index;
-                    self.refresh_selected_memory_value().await;
-                }
-                self.status = format!("Patched memory {slug}; new sha256 {new_hash}");
-            }
-            Err(error) => self.status = format!("memory patch: {error}"),
-        }
-    }
-
-    pub fn memory_input_push(&mut self, ch: char) {
-        if ch != '\n' && ch != '\r' {
-            self.selected_memory_input_mut().push(ch);
-        }
-    }
-
-    pub fn memory_input_pop(&mut self) {
-        self.selected_memory_input_mut().pop();
-    }
-
-    pub fn memory_patch_input_push(&mut self, ch: char) {
-        if ch != '\n' && ch != '\r' {
-            self.selected_memory_patch_input_mut().push(ch);
-        }
-    }
-
-    pub fn memory_patch_input_pop(&mut self) {
-        self.selected_memory_patch_input_mut().pop();
-    }
-
-    pub fn next_memory_edit_field(&mut self) {
-        self.memory_edit_field = match self.memory_edit_field {
-            MemoryEditField::Slug => MemoryEditField::Value,
-            MemoryEditField::Value => MemoryEditField::Slug,
-        };
-    }
-
-    pub fn previous_memory_edit_field(&mut self) {
-        self.next_memory_edit_field();
-    }
-
-    pub fn next_memory_patch_field(&mut self) {
-        self.memory_patch_field = match self.memory_patch_field {
-            MemoryPatchField::BaseHash => MemoryPatchField::Patch,
-            MemoryPatchField::Patch => MemoryPatchField::BaseHash,
-        };
-    }
-
-    pub fn previous_memory_patch_field(&mut self) {
-        self.next_memory_patch_field();
     }
 
     pub async fn focus_emoji(&mut self) {
@@ -3699,7 +3409,6 @@ impl App {
             | Focus::ReminderCreate
             | Focus::Moderation
             | Focus::MessageReport
-            | Focus::CreateAgent
             | Focus::Profile
             | Focus::ProfileEdit
             | Focus::ProfileAvatarUpload
@@ -3717,8 +3426,6 @@ impl App {
             | Focus::RepoPatchCreate
             | Focus::RepoPullRequests
             | Focus::Memory
-            | Focus::MemoryEdit
-            | Focus::MemoryPatch
             | Focus::Snippets
             | Focus::SnippetEdit
             | Focus::Drafts
@@ -3774,7 +3481,6 @@ impl App {
             | Focus::ReminderCreate
             | Focus::Moderation
             | Focus::MessageReport
-            | Focus::CreateAgent
             | Focus::Profile
             | Focus::ProfileEdit
             | Focus::ProfileAvatarUpload
@@ -3792,8 +3498,6 @@ impl App {
             | Focus::RepoPatchCreate
             | Focus::RepoPullRequests
             | Focus::Memory
-            | Focus::MemoryEdit
-            | Focus::MemoryPatch
             | Focus::Snippets
             | Focus::SnippetEdit
             | Focus::Drafts
@@ -4052,11 +3756,6 @@ impl App {
             self.focus = Focus::Sidebar;
             return;
         }
-        if self.focus == Focus::CreateAgent {
-            self.clear_new_agent_inputs();
-            self.focus = Focus::Agents;
-            return;
-        }
         if self.focus == Focus::ProfileEdit {
             self.profile_input.clear();
             self.focus = Focus::Profile;
@@ -4126,16 +3825,6 @@ impl App {
         }
         if self.focus == Focus::Memory {
             self.focus = Focus::Agents;
-            return;
-        }
-        if self.focus == Focus::MemoryEdit {
-            self.clear_memory_editor();
-            self.focus = Focus::Memory;
-            return;
-        }
-        if self.focus == Focus::MemoryPatch {
-            self.clear_memory_patch_inputs();
-            self.focus = Focus::Memory;
             return;
         }
         if self.focus == Focus::Snippets {
@@ -4745,10 +4434,10 @@ impl App {
             return Some(contact.petname.clone());
         }
 
-        if let Some(agent) = self.acp.agents().find(|agent| {
-            agent.runtime.id.eq_ignore_ascii_case(pubkey) && !agent.runtime.label.trim().is_empty()
+        if let Some(agent) = self.relay_agents.iter().find(|agent| {
+            agent.pubkey.eq_ignore_ascii_case(pubkey) && !agent.name.trim().is_empty()
         }) {
-            return Some(agent.runtime.label.clone());
+            return Some(agent.name.clone());
         }
 
         [&self.profile, &self.viewed_profile]
@@ -5655,48 +5344,6 @@ impl App {
             .map_err(|error| error.to_string())
     }
 
-    async fn set_memory_native(
-        &self,
-        private_key: Option<String>,
-        auth_tag: Option<String>,
-        slug: &str,
-        value: &str,
-    ) -> Result<(), String> {
-        let client = self.native_relay_client_with_identity(private_key, auth_tag)?;
-        client
-            .set_memory(slug, value)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    async fn remove_memory_native(
-        &self,
-        private_key: Option<String>,
-        auth_tag: Option<String>,
-        slug: &str,
-    ) -> Result<(), String> {
-        let client = self.native_relay_client_with_identity(private_key, auth_tag)?;
-        client
-            .remove_memory(slug)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    async fn patch_memory_native(
-        &self,
-        private_key: Option<String>,
-        auth_tag: Option<String>,
-        slug: &str,
-        patch: &str,
-        base_hash: &str,
-    ) -> Result<String, String> {
-        let client = self.native_relay_client_with_identity(private_key, auth_tag)?;
-        client
-            .patch_memory(slug, patch, base_hash, false)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
     async fn workspace_emoji_native(&self) -> Result<Vec<CustomEmojiEntry>, String> {
         let client = self.native_relay_client()?;
         client
@@ -5999,20 +5646,6 @@ impl App {
         }
     }
 
-    fn selected_memory_input_mut(&mut self) -> &mut String {
-        match self.memory_edit_field {
-            MemoryEditField::Slug => &mut self.memory_slug,
-            MemoryEditField::Value => &mut self.memory_value,
-        }
-    }
-
-    fn selected_memory_patch_input_mut(&mut self) -> &mut String {
-        match self.memory_patch_field {
-            MemoryPatchField::BaseHash => &mut self.memory_patch_base_hash,
-            MemoryPatchField::Patch => &mut self.memory_patch_content,
-        }
-    }
-
     fn selected_emoji_input_mut(&mut self) -> &mut String {
         match self.emoji_edit_field {
             EmojiEditField::Shortcode => &mut self.emoji_shortcode,
@@ -6062,19 +5695,6 @@ impl App {
         self.repo_patch_commit.clear();
         self.repo_patch_parent_commit.clear();
         self.repo_patch_content.clear();
-    }
-
-    fn clear_memory_editor(&mut self) {
-        self.memory_edit_existing = false;
-        self.memory_edit_field = MemoryEditField::Slug;
-        self.memory_slug.clear();
-        self.memory_value.clear();
-    }
-
-    fn clear_memory_patch_inputs(&mut self) {
-        self.memory_patch_field = MemoryPatchField::BaseHash;
-        self.memory_patch_base_hash.clear();
-        self.memory_patch_content.clear();
     }
 
     fn clear_emoji_inputs(&mut self) {
@@ -6586,15 +6206,6 @@ fn parse_contact_input(input: &str) -> Option<Contact> {
         relay_url,
         petname,
     })
-}
-
-fn parse_agent_allowlist(input: &str) -> Vec<String> {
-    input
-        .split(|ch: char| ch == ',' || ch.is_whitespace())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 fn parse_note_tags(input: &str) -> Vec<String> {

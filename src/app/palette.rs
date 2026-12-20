@@ -40,7 +40,6 @@ pub enum CommandId {
     ReplyInThread,
     ToggleThreadFollow,
     ReportMessage,
-    StartStopAgent,
     LeaveChannel,
     ArchiveChannel,
     DeleteChannel,
@@ -68,7 +67,6 @@ pub enum CommandScope {
     Global,
     Sidebar,
     Timeline,
-    Agents,
 }
 
 struct CommandDescriptor {
@@ -102,7 +100,6 @@ pub enum PaletteResult {
 pub struct PaletteAgentResult {
     pub pubkey: String,
     pub name: String,
-    pub managed: bool,
     pub status: String,
 }
 
@@ -112,13 +109,7 @@ impl PaletteResult {
             Self::Action(command) => command.label.to_string(),
             Self::Channel(channel) => format!("#{}", channel.name),
             Self::User(profile) => profile_label(profile),
-            Self::Agent(agent) => {
-                if agent.managed {
-                    format!("{} (managed agent)", agent.name)
-                } else {
-                    format!("{} (relay agent)", agent.name)
-                }
-            }
+            Self::Agent(agent) => format!("{} (relay agent)", agent.name),
             Self::Message(message) => {
                 let preview = compact_result_text(&message.content, 72);
                 format!("{}  {}", short_result_id(&message.pubkey), preview)
@@ -220,7 +211,7 @@ const COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         id: CommandId::OpenAgents,
         label: "Open agents",
-        aliases: &["managed agents", "bots"],
+        aliases: &["relay agents", "bots"],
         keybinding: Some("a"),
         scope: CommandScope::Global,
     },
@@ -505,13 +496,6 @@ const COMMANDS: &[CommandDescriptor] = &[
         scope: CommandScope::Timeline,
     },
     CommandDescriptor {
-        id: CommandId::StartStopAgent,
-        label: "Start/stop agent",
-        aliases: &["toggle agent", "run agent"],
-        keybinding: Some("Enter"),
-        scope: CommandScope::Agents,
-    },
-    CommandDescriptor {
         id: CommandId::LeaveChannel,
         label: "Leave channel",
         aliases: &["leave"],
@@ -668,16 +652,7 @@ impl App {
             }
             PaletteResult::Channel(channel) => self.open_context_channel(channel).await,
             PaletteResult::User(profile) => self.open_dm_pubkey(&profile.pubkey).await,
-            PaletteResult::Agent(agent) => {
-                if agent.managed {
-                    if let Some(index) = self.acp.position_of(&agent.pubkey) {
-                        self.selected_agent = index;
-                    }
-                    self.focus_agents();
-                } else {
-                    self.open_dm_pubkey(&agent.pubkey).await;
-                }
-            }
+            PaletteResult::Agent(agent) => self.open_dm_pubkey(&agent.pubkey).await,
             PaletteResult::Message(message) => {
                 self.search_results = vec![message];
                 self.selected_search_result = 0;
@@ -695,7 +670,6 @@ impl App {
                 self.palette_return_focus,
                 Focus::Timeline | Focus::Feed | Focus::Pulse
             ),
-            CommandScope::Agents => self.palette_return_focus == Focus::Agents,
         }
     }
 
@@ -733,24 +707,10 @@ impl App {
         }
         let mut seen = BTreeSet::new();
         let mut results = Vec::new();
-        for agent in self.acp.agents().filter(|agent| agent.runtime.managed) {
-            let result = PaletteAgentResult {
-                pubkey: agent.runtime.id.clone(),
-                name: agent.runtime.label.clone(),
-                managed: true,
-                status: format!("{:?}", agent.status).to_ascii_lowercase(),
-            };
-            if agent_result_matches_query(&result, query)
-                && seen.insert(normalized_pubkey(&result.pubkey))
-            {
-                results.push(PaletteResult::Agent(result));
-            }
-        }
         for agent in self.available_relay_agents() {
             let result = PaletteAgentResult {
                 pubkey: agent.pubkey.clone(),
                 name: agent.name.clone(),
-                managed: false,
                 status: agent.status.clone(),
             };
             if agent_result_matches_query(&result, query)
@@ -828,13 +788,6 @@ impl App {
                     None
                 }
             }
-            CommandId::StartStopAgent => {
-                if self.acp.agent_at(self.selected_agent).is_none() {
-                    Some("no agent selected")
-                } else {
-                    None
-                }
-            }
             CommandId::LeaveChannel | CommandId::ArchiveChannel | CommandId::DeleteChannel => {
                 if self.active_channel().is_none() {
                     Some("select a channel first")
@@ -893,7 +846,6 @@ impl App {
             CommandId::ReplyInThread => self.open_selected_thread().await,
             CommandId::ToggleThreadFollow => self.toggle_selected_thread_follow(),
             CommandId::ReportMessage => self.focus_message_report(),
-            CommandId::StartStopAgent => self.toggle_selected_agent().await,
             CommandId::LeaveChannel => self.request_confirm(ConfirmAction::LeaveChannel),
             CommandId::ArchiveChannel => self.request_confirm(ConfirmAction::ArchiveChannel),
             CommandId::DeleteChannel => self.request_confirm(ConfirmAction::DeleteChannel),

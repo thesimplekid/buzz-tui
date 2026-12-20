@@ -5,8 +5,6 @@ use super::{App, Focus};
 pub enum ConfirmAction {
     DeleteMessage,
     DeleteWorkflow,
-    DeleteManagedAgent,
-    DeleteMemory,
     RemoveEmoji,
     DeleteSnippet,
     SendDraft,
@@ -73,8 +71,6 @@ impl App {
         match state.action {
             ConfirmAction::DeleteMessage => self.delete_selected_message().await,
             ConfirmAction::DeleteWorkflow => self.delete_selected_workflow().await,
-            ConfirmAction::DeleteManagedAgent => self.delete_selected_managed_agent().await,
-            ConfirmAction::DeleteMemory => self.delete_selected_memory().await,
             ConfirmAction::RemoveEmoji => self.remove_selected_emoji().await,
             ConfirmAction::DeleteSnippet => self.delete_selected_snippet(),
             ConfirmAction::SendDraft => self.send_selected_draft().await,
@@ -126,20 +122,6 @@ impl App {
                 Some((
                     "Delete workflow".to_string(),
                     format!("Delete workflow {}?", workflow.workflow_id),
-                ))
-            }
-            ConfirmAction::DeleteManagedAgent => {
-                let (_, label) = self.selected_managed_agent_identity()?;
-                Some((
-                    "Delete agent".to_string(),
-                    format!("Delete managed agent {label}?"),
-                ))
-            }
-            ConfirmAction::DeleteMemory => {
-                let memory = self.memories.get(self.selected_memory)?;
-                Some((
-                    "Delete memory".to_string(),
-                    format!("Delete memory {}?", memory.slug),
                 ))
             }
             ConfirmAction::RemoveEmoji => {
