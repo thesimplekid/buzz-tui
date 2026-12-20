@@ -1822,7 +1822,7 @@ impl TuiRelayClient {
         let normalized = normalize_pubkey(pubkey, "pubkey")?;
         let pubkey = normalized.as_str();
         let event = self.sign_event(
-            buzz_sdk::build_dm_add_member(channel_id, pubkey)
+            buzz_sdk::build_dm_add_member(channel_id, pubkey, false)
                 .map_err(|error| RelayClientError::Builder(error.to_string()))?,
         )?;
         self.submit_event(&event).await
@@ -1890,6 +1890,7 @@ impl TuiRelayClient {
             non_empty(&options.description),
             options.ttl,
             false,
+            false,
         )
         .map_err(|error| RelayClientError::Builder(error.to_string()))?;
         let event = self.sign_event(builder)?;
@@ -1906,6 +1907,7 @@ impl TuiRelayClient {
                 None,
                 None,
                 Some(join_role),
+                None,
                 None,
                 None,
             )
@@ -3305,6 +3307,7 @@ impl TuiRelayClient {
                 name,
                 description,
                 visibility,
+                None,
                 None,
                 None,
                 None,

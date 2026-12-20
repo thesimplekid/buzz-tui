@@ -50,16 +50,15 @@ cargo run --locked -- \
 
 ## Releases and compatibility
 
-All Buzz crates in `Cargo.toml` are pinned to the same full Git commit ID.
+Upstream Buzz protocol crates (`buzz-core`, `buzz-sdk`, `buzz-ws-client`) in
+`Cargo.toml` are pinned to the same full Git commit ID from `block/buzz`. The
+shared transport (`crates/buzz-client`) and pairing
+(`crates/buzz-pairing-client`) crates live in this workspace.
+
 GitHub releases include fully statically linked Linux bundles for x86_64 and
-aarch64, plus a `SHA256SUMS` file. Each bundle contains compatible builds of:
-
-- `buzz-tui`: the terminal client.
-- `buzz-acp`: the local agent harness launched by the TUI.
-- `buzz-dev-mcp`: the optional development MCP server exposed to agents.
-
-The flake locks the sidecar source and verifies that its revision matches the
-Buzz dependency revision in `Cargo.toml`.
+aarch64, plus a `SHA256SUMS` file containing `buzz-tui`. Optional ACP harness
+and MCP server executables (`--acp-bin` and `--mcp-command`) are provided
+externally when using local agents.
 
 ### Install a release
 
@@ -84,28 +83,25 @@ curl -fLO "${BASE_URL}/SHA256SUMS"
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-Extract all three executables into a directory on `PATH`:
+Extract `buzz-tui` into a directory on `PATH`:
 
 ```bash
 mkdir -p "$HOME/.local/bin"
 tar -xzf "buzz-tui-${VERSION}-${ARCH}.tar.gz"
-install -m755 buzz-tui buzz-acp buzz-dev-mcp "$HOME/.local/bin/"
+install -m755 buzz-tui "$HOME/.local/bin/"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Run the complete bundle against a Buzz relay:
+Run `buzz-tui` against a Buzz relay:
 
 ```bash
-buzz-tui \
-  --relay https://your-buzz-relay.example \
-  --acp-bin buzz-acp \
-  --mcp-command buzz-dev-mcp
+buzz-tui --relay https://your-buzz-relay.example
 ```
 
-`--acp-bin` may be omitted when `buzz-acp` is on `PATH`.
-`--mcp-command` is optional; omit it if agents should not receive the
-development MCP tools. Agent runtimes such as Goose, Codex, or Claude Code
-must still be installed and authenticated separately.
+If you supervise local ACP agents, pass `--acp-bin /path/to/acp-harness` (or
+place `buzz-acp` on `PATH`) and optionally `--mcp-command /path/to/mcp-server`.
+Agent runtimes such as Goose, Codex, or Claude Code must still be installed and
+authenticated separately.
 
 To build the same bundle locally:
 
@@ -199,12 +195,13 @@ Performance methodology and reproducible results are in
 
 ## Compatibility
 
-Transport, pairing, protocol types, event builders, and bundled agent tools use
-one revision of the `thesimplekid/buzz` fork, rebased onto the reviewed upstream
-main. The exact revision is recorded in `Cargo.toml` and `flake.lock`. Upstream
-does not yet contain the shared transport and pairing crates. See
-[the compatibility review](REVIEW.md) for the comparison, changes, feature
-decisions, and validation limits.
+Protocol types, event builders, and low-level WebSocket transport (`buzz-core`,
+`buzz-sdk`, `buzz-ws-client`) pin one revision of upstream `block/buzz` in
+`Cargo.toml`. The higher-level HTTP/WS transport (`crates/buzz-client`) and
+source pairing (`crates/buzz-pairing-client`) crates live directly in this
+workspace because upstream does not publish them as reusable libraries. See
+[the compatibility review](REVIEW.md) for earlier compatibility decisions and
+validation limits.
 
 ## Controls
 

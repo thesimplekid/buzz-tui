@@ -33,10 +33,7 @@ jobs:
           extract_dir=$(mktemp -d)
           tar -xzf "$archive" -C "$extract_dir"
           test -x "$extract_dir/buzz-tui"
-          test -x "$extract_dir/buzz-acp"
-          test -x "$extract_dir/buzz-dev-mcp"
           "$extract_dir/buzz-tui" --help >/dev/null
-          "$extract_dir/buzz-acp" --help >/dev/null
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:

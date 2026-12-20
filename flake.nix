@@ -3,17 +3,12 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    buzz-src = {
-      url = "github:thesimplekid/buzz/967fbd0d4b7e7f401a8024367ee59073611f6340";
-      flake = false;
-    };
   };
 
-  outputs = { self, nixpkgs, buzz-src }:
+  outputs = { self, nixpkgs }:
     let
       cargoManifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
-      version = cargoManifest.package.version;
-      buzzRev = cargoManifest.dependencies.buzz-core.rev;
+      version = cargoManifest.workspace.package.version;
       systems = [
         "aarch64-darwin"
         "aarch64-linux"
@@ -21,7 +16,6 @@
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
     in
-    assert buzz-src.rev == buzzRev;
     {
       packages = forAllSystems (system:
         let
@@ -44,6 +38,10 @@
               lockFile = ./Cargo.lock;
               allowBuiltinFetchGit = true;
             };
+            cargoBuildFlags = [
+              "-p"
+              "buzz-tui"
+            ];
             nativeBuildInputs = with pkgs; [ cmake pkg-config ];
             doCheck = false;
             meta = {
@@ -62,39 +60,6 @@
               mainProgram = "buzz-tui-${version}-${archSuffix}";
             };
           });
-          buzzSidecarsStatic = pkgs.pkgsStatic.rustPlatform.buildRustPackage (staticEnvironment // {
-            pname = "buzz-tui-sidecars";
-            inherit version;
-            src = buzz-src;
-            cargoLock = {
-              lockFile = "${buzz-src}/Cargo.lock";
-              allowBuiltinFetchGit = true;
-            };
-            cargoBuildFlags = [
-              "-p"
-              "buzz-acp"
-              "-p"
-              "buzz-dev-mcp"
-            ];
-            nativeBuildInputs = with pkgs; [ cmake pkg-config ];
-            buildInputs = staticBuildInputs;
-            doCheck = false;
-            CARGO_PROFILE_RELEASE_LTO = "thin";
-            CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1";
-            CARGO_PROFILE_RELEASE_PANIC = "abort";
-            CARGO_PROFILE_RELEASE_STRIP = "debuginfo";
-            installPhase = ''
-              runHook preInstall
-              mkdir -p "$out/bin"
-              install -m755 \
-                "$(find target -type f -path '*/release/buzz-acp' -print -quit)" \
-                "$out/bin/buzz-acp"
-              install -m755 \
-                "$(find target -type f -path '*/release/buzz-dev-mcp' -print -quit)" \
-                "$out/bin/buzz-dev-mcp"
-              runHook postInstall
-            '';
-          });
         in
         {
           default = pkgs.rustPlatform.buildRustPackage (commonArgs // {
@@ -102,7 +67,6 @@
           });
         } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
           buzz-tui-static = buzzTuiStatic;
-          buzz-sidecars-static = buzzSidecarsStatic;
           buzz-tui-bundle = pkgs.runCommand "buzz-tui-${version}-${archSuffix}-bundle"
             {
               nativeBuildInputs = with pkgs; [ gzip gnutar ];
@@ -113,12 +77,6 @@
             install -m755 \
               "${buzzTuiStatic}/bin/buzz-tui-${version}-${archSuffix}" \
               "$bundle_dir/buzz-tui"
-            install -m755 \
-              "${buzzSidecarsStatic}/bin/buzz-acp" \
-              "$bundle_dir/buzz-acp"
-            install -m755 \
-              "${buzzSidecarsStatic}/bin/buzz-dev-mcp" \
-              "$bundle_dir/buzz-dev-mcp"
             tar \
               --sort=name \
               --mtime='@1' \
@@ -127,7 +85,7 @@
               --numeric-owner \
               -C "$bundle_dir" \
               -cf - \
-              buzz-tui buzz-acp buzz-dev-mcp \
+              buzz-tui \
               | gzip -n > "$out/buzz-tui-${version}-${archSuffix}.tar.gz"
           '';
         });
