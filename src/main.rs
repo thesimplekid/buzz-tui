@@ -1,19 +1,14 @@
 #![deny(unsafe_code)]
 
 mod app;
-mod cli;
-mod client;
 mod clipboard;
-mod identity;
-mod link_preview;
-mod live;
-mod local_relay;
 mod onboarding;
-mod refresh;
 mod render;
-mod storage;
 mod ui;
-mod workspace;
+
+pub(crate) use buzz_app_core::{
+    cli, client, identity, link_preview, live, local_relay, refresh, workspace,
+};
 
 use std::io::{self, Write};
 use std::path::PathBuf;

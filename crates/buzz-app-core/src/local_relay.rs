@@ -397,11 +397,7 @@ pub struct LocalRelayRuntime {
 }
 
 impl LocalRelayRuntime {
-    pub(crate) fn open(
-        root: &Path,
-        relay_url: &str,
-        identity_pubkey: &str,
-    ) -> Result<Self, String> {
+    pub fn open(root: &Path, relay_url: &str, identity_pubkey: &str) -> Result<Self, String> {
         ensure_private_directory(root)?;
         let namespace = namespace_key(relay_url, identity_pubkey);
         let path = root.join(&namespace);
@@ -3167,9 +3163,10 @@ mod tests {
 
     #[test]
     fn fixture_manifest_covers_every_tui_read_family_and_extension() {
-        let manifest: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/local_relay/surfaces.json"))
-                .unwrap();
+        let manifest: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/local_relay/surfaces.json"
+        ))
+        .unwrap();
         let names = manifest["surfaces"]
             .as_array()
             .unwrap()

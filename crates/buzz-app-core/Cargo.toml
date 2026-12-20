@@ -1,0 +1,52 @@
+[package]
+name = "buzz-app-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared local-first client, live sync, identity, and workspace core for Buzz clients"
+
+[features]
+default = ["system-keyring"]
+# OS keyring backing for the user's Nostr private key. Disable for headless
+# environments without a secret service; the key then stays in a private file.
+system-keyring = ["dep:keyring"]
+
+[dependencies]
+base64 = { workspace = true }
+buzz-client = { workspace = true }
+buzz-core = { workspace = true }
+buzz-sdk = { workspace = true }
+chrono = { workspace = true }
+dirs = { workspace = true }
+futures-util = { workspace = true }
+hex = { workspace = true }
+infer = { workspace = true }
+nostr = { workspace = true }
+nostr-database = { workspace = true }
+nostr-lmdb = { workspace = true }
+nostr-relay-builder = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "vendored"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "vendored"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native", "vendored"], optional = true }

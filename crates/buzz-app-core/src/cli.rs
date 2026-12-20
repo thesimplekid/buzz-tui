@@ -30,7 +30,7 @@ impl BuzzCli {
         self.private_key.clone()
     }
 
-    pub(crate) fn public_key_hex(&self) -> Option<String> {
+    pub fn public_key_hex(&self) -> Option<String> {
         self.public_key_hex.clone()
     }
 

@@ -229,7 +229,7 @@ impl SystemMessage {
 
 /// Describe a valid kind-48100 huddle-start payload without exposing its
 /// internal ephemeral channel UUID in the timeline.
-pub(crate) fn huddle_started_description(kind: u64, content: &str) -> Option<&'static str> {
+pub fn huddle_started_description(kind: u64, content: &str) -> Option<&'static str> {
     if kind != u64::from(buzz_core::kind::KIND_HUDDLE_STARTED) {
         return None;
     }
@@ -243,7 +243,7 @@ pub(crate) fn huddle_started_description(kind: u64, content: &str) -> Option<&'s
 
 /// Whether a timeline row represents human-visible conversation for unread
 /// accounting. Lifecycle rows remain visible without creating unread badges.
-pub(crate) fn is_conversational_unread_kind(kind: u64) -> bool {
+pub fn is_conversational_unread_kind(kind: u64) -> bool {
     u32::try_from(kind).map_or(true, |kind| {
         !matches!(
             kind,

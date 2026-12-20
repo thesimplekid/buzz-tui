@@ -157,11 +157,7 @@ pub enum Focus {
     Confirm,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ChannelScope {
-    Conversations,
-    OpenChannels,
-}
+pub use crate::refresh::{ChannelScope, TimelineMode};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CreateChannelField {
@@ -354,14 +350,6 @@ impl NewChannelExpiry {
             Self::OneHour => Self::Permanent,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TimelineMode {
-    Channel,
-    Search,
-    Feed,
-    Pulse,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1258,7 +1246,7 @@ impl App {
                 .map(|channel| channel.channel_type.clone()),
             thread_root: self.thread_root.clone(),
             timeline_mode: self.timeline_mode,
-            focus: self.focus,
+            timeline_focused: self.focus == Focus::Timeline,
             feed_type: self.feed_filter.as_cli_type(),
             selected_message_id: self.selected_timeline_message_id(),
             known_author_pubkeys: self.author_profiles.keys().cloned().collect(),

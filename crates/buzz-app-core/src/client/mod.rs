@@ -51,14 +51,14 @@ mod models;
 pub use models::*;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum ChannelMessageSurface {
+pub enum ChannelMessageSurface {
     #[default]
     Stream,
     Forum,
 }
 
 impl ChannelMessageSurface {
-    pub(crate) fn from_channel_type(channel_type: &str) -> Self {
+    pub fn from_channel_type(channel_type: &str) -> Self {
         if channel_type.eq_ignore_ascii_case("forum") {
             Self::Forum
         } else {

@@ -4,12 +4,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
-use crate::app::{ChannelScope, Focus, TimelineMode};
 use crate::client::{
     timeline_profile_pubkeys, AgentTurnMetric, Channel, ChannelMember, ChannelPreferenceKind,
     ChannelSections, Message, Reaction, ReadState, RelayAgentInfo, Reminder, ThreadSummary,
     TuiRelayClient, UserProfile, WindowCursor, CHANNEL_WINDOW_HEAD_LIMIT,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChannelScope {
+    Conversations,
+    OpenChannels,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimelineMode {
+    Channel,
+    Search,
+    Feed,
+    Pulse,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RefreshKind {
@@ -28,7 +41,7 @@ pub struct RefreshTarget {
     pub active_channel_type: Option<String>,
     pub thread_root: Option<String>,
     pub timeline_mode: TimelineMode,
-    pub focus: Focus,
+    pub timeline_focused: bool,
     pub feed_type: Option<&'static str>,
     pub selected_message_id: Option<String>,
     pub known_author_pubkeys: BTreeSet<String>,
@@ -557,7 +570,8 @@ async fn run_primary_refresh(
         .filter(|event_id| !event_id.is_empty())
         .map(str::to_string)
         .or_else(|| {
-            (target.focus == Focus::Timeline)
+            target
+                .timeline_focused
                 .then(|| {
                     messages
                         .as_ref()
@@ -898,7 +912,7 @@ mod tests {
             active_channel_type: None,
             thread_root: None,
             timeline_mode: TimelineMode::Channel,
-            focus: Focus::Timeline,
+            timeline_focused: true,
             feed_type: None,
             selected_message_id: None,
             known_author_pubkeys: BTreeSet::new(),
