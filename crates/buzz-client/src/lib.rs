@@ -234,7 +234,7 @@ pub struct BuzzClient {
 impl BuzzClient {
     /// Creates a client with a newly constructed HTTP transport.
     pub fn new(config: BuzzClientConfig, identity: BuzzIdentity) -> Result<Self, ClientError> {
-        let http = reqwest::Client::builder()
+        let http = buzz_core::http::client_builder()
             .connect_timeout(config.connect_timeout)
             .timeout(config.request_timeout)
             .build()
@@ -538,9 +538,8 @@ impl BuzzClient {
     /// cannot be forwarded to another origin.
     pub async fn download_media(&self, input: &str) -> Result<DownloadedMedia, ClientError> {
         let url = media_url_from_input(&self.relay_http_url, input)?;
-        let client = reqwest::Client::builder()
+        let client = buzz_core::http::client_builder()
             .timeout(Duration::from_secs(120))
-            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(ClientError::Network)?;
         let attempts = self.retry_policy.max_attempts.max(1);

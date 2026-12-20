@@ -24,7 +24,7 @@ repository = "https://github.com/thesimplekid/buzz-tui"
 axum = { version = "0.8", features = ["ws", "macros"] }
 base64 = "0.22"
 # Upstream Buzz crates pinned to one block/buzz revision; keep every crate aligned.
-buzz-core = { git = "https://github.com/block/buzz", rev = "0fe4c32aa6fc162e369cc1f3370040bb80dd3252" }
+buzz-core = { git = "https://github.com/block/buzz", rev = "0fe4c32aa6fc162e369cc1f3370040bb80dd3252", features = ["http-client"] }
 buzz-pair-relay = { git = "https://github.com/block/buzz", rev = "0fe4c32aa6fc162e369cc1f3370040bb80dd3252" }
 buzz-sdk = { git = "https://github.com/block/buzz", rev = "0fe4c32aa6fc162e369cc1f3370040bb80dd3252" }
 buzz-ws-client = { git = "https://github.com/block/buzz", rev = "0fe4c32aa6fc162e369cc1f3370040bb80dd3252" }

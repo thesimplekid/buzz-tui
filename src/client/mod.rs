@@ -11,10 +11,10 @@ use buzz_core::engram::{
 };
 use buzz_core::kind::{
     KIND_AGENT_ENGRAM, KIND_AGENT_PROFILE, KIND_CANVAS, KIND_CONTACT_LIST, KIND_DM_HIDE,
-    KIND_DM_OPEN, KIND_DM_VISIBILITY, KIND_EMOJI_SET, KIND_EVENT_REMINDER, KIND_GIT_ISSUE,
-    KIND_GIT_PATCH, KIND_GIT_PR_UPDATE, KIND_GIT_PULL_REQUEST, KIND_GIT_REPO_ANNOUNCEMENT,
-    KIND_GIT_STATUS_CLOSED, KIND_GIT_STATUS_DRAFT, KIND_GIT_STATUS_MERGED, KIND_GIT_STATUS_OPEN,
-    KIND_HUDDLE_STARTED, KIND_LONG_FORM, KIND_MANAGED_AGENT, KIND_MEMBER_ADDED_NOTIFICATION,
+    KIND_DM_VISIBILITY, KIND_EMOJI_SET, KIND_EVENT_REMINDER, KIND_GIT_ISSUE, KIND_GIT_PATCH,
+    KIND_GIT_PR_UPDATE, KIND_GIT_PULL_REQUEST, KIND_GIT_REPO_ANNOUNCEMENT, KIND_GIT_STATUS_CLOSED,
+    KIND_GIT_STATUS_DRAFT, KIND_GIT_STATUS_MERGED, KIND_GIT_STATUS_OPEN, KIND_HUDDLE_STARTED,
+    KIND_LONG_FORM, KIND_MANAGED_AGENT, KIND_MEMBER_ADDED_NOTIFICATION,
     KIND_MEMBER_REMOVED_NOTIFICATION, KIND_NIP29_GROUP_MEMBERS, KIND_NIP29_GROUP_METADATA,
     KIND_NIP43_MEMBERSHIP_LIST, KIND_PRESENCE_SNAPSHOT, KIND_PRESENCE_UPDATE, KIND_REACTION,
     KIND_READ_STATE, KIND_REPORT, KIND_STREAM_MESSAGE, KIND_STREAM_MESSAGE_EDIT,
@@ -988,13 +988,9 @@ impl TuiRelayClient {
     }
 
     fn build_user_status_event(&self, text: &str, emoji: &str) -> Result<Event, RelayClientError> {
-        let mut tags = vec![parse_tag(["d", "general"])?];
-        if !emoji.trim().is_empty() {
-            tags.push(parse_tag(["emoji", emoji.trim()])?);
-        }
-        self.sign_event(
-            EventBuilder::new(Kind::Custom(KIND_USER_STATUS as u16), text.trim()).tags(tags),
-        )
+        let builder = buzz_sdk::build_user_status(text, Some(emoji))
+            .map_err(|error| RelayClientError::Builder(error.to_string()))?;
+        self.sign_event(builder)
     }
 
     pub async fn report_message(
@@ -1004,30 +1000,16 @@ impl TuiRelayClient {
         report_type: &str,
         note: &str,
     ) -> Result<(), RelayClientError> {
-        const REPORT_TYPES: [&str; 7] = [
-            "illegal",
-            "nudity",
-            "malware",
-            "spam",
-            "impersonation",
-            "profanity",
-            "other",
-        ];
-        PublicKey::from_hex(author_pubkey)
-            .map_err(|error| RelayClientError::Builder(format!("author pubkey: {error}")))?;
-        parse_event_id(event_id, "report event id")?;
-        if !REPORT_TYPES.contains(&report_type) {
-            return Err(RelayClientError::Builder(format!(
-                "unsupported report type: {report_type}"
-            )));
-        }
-        let tags = vec![
-            parse_tag(["p", &author_pubkey.to_ascii_lowercase()])?,
-            parse_tag(["e", event_id, report_type])?,
-        ];
-        let event = self.sign_event(
-            EventBuilder::new(Kind::Custom(KIND_REPORT as u16), note.trim()).tags(tags),
-        )?;
+        let builder = buzz_sdk::build_report(
+            buzz_sdk::ReportTarget::Event {
+                author_pubkey,
+                event_id,
+            },
+            report_type,
+            Some(note),
+        )
+        .map_err(|error| RelayClientError::Builder(error.to_string()))?;
+        let event = self.sign_event(builder)?;
         self.submit_event(&event).await.map(|_| ())
     }
 
@@ -1779,13 +1761,11 @@ impl TuiRelayClient {
 
     pub async fn open_dm(&self, pubkey: &str) -> Result<Value, RelayClientError> {
         let normalized = normalize_pubkey(pubkey, "pubkey")?;
-        let pubkey = normalized.as_str();
-        let dm_id = Uuid::new_v4().to_string();
-        let tags = vec![parse_tag(["p", pubkey])?, parse_tag(["d", dm_id.as_str()])?];
-        let event =
-            self.sign_event(EventBuilder::new(Kind::Custom(KIND_DM_OPEN as u16), "").tags(tags))?;
+        let builder = buzz_sdk::build_dm_open(&[normalized.as_str()])
+            .map_err(|error| RelayClientError::Builder(error.to_string()))?;
+        let event = self.sign_event(builder)?;
         let mut response = self.submit_event(&event).await?;
-        let relay_dm_id = response
+        if let Some(relay_dm_id) = response
             .get("message")
             .and_then(Value::as_str)
             .and_then(|message| message.strip_prefix("response:"))
@@ -1796,8 +1776,9 @@ impl TuiRelayClient {
                     .and_then(Value::as_str)
                     .map(str::to_string)
             })
-            .unwrap_or(dm_id);
-        response["dm_id"] = json!(relay_dm_id);
+        {
+            response["dm_id"] = json!(relay_dm_id);
+        }
         if response.get("accepted").is_none() {
             response["accepted"] = json!(true);
         }
@@ -2649,10 +2630,10 @@ impl TuiRelayClient {
 
     pub async fn delete_note(&self, slug: &str) -> Result<Value, RelayClientError> {
         let slug = normalize_note_slug(slug)?;
-        let coord = format!("{}:{}:{slug}", KIND_LONG_FORM, self.public_key_hex());
-        let event = self.sign_event(
-            EventBuilder::new(Kind::EventDeletion, "").tags([parse_tag(["a", coord.as_str()])?]),
-        )?;
+        let builder =
+            buzz_sdk::build_delete_addressable(KIND_LONG_FORM, &self.public_key_hex(), &slug)
+                .map_err(|error| RelayClientError::Builder(error.to_string()))?;
+        let event = self.sign_event(builder)?;
         self.submit_event(&event).await
     }
 

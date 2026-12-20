@@ -493,7 +493,7 @@ enum PairingRelay {
 }
 
 async fn discover_pairing_relay(http_url: &str, ws_url: &str) -> String {
-    let client = reqwest::Client::builder()
+    let client = buzz_core::http::client_builder()
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap_or_default();

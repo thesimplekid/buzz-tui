@@ -106,9 +106,8 @@ async fn send_request(url: &Url) -> Result<reqwest::Response, String> {
         .into_iter()
         .map(|address| std::net::SocketAddr::new(address, 443))
         .collect::<Vec<_>>();
-    let client = reqwest::Client::builder()
+    let client = buzz_core::http::client_builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
         .resolve_to_addrs(host, &socket_addresses)
