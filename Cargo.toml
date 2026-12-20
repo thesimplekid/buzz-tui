@@ -8,7 +8,7 @@ description = "Ratatui terminal client for Buzz"
 readme = "README.md"
 
 [workspace]
-members = [".", "crates/buzz-app-core", "crates/buzz-client", "crates/buzz-pairing-client"]
+members = [".", "crates/buzz-app-core", "crates/buzz-client", "crates/buzz-desktop", "crates/buzz-pairing-client"]
 default-members = [".", "crates/buzz-app-core", "crates/buzz-client", "crates/buzz-pairing-client"]
 resolver = "2"
 

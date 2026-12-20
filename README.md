@@ -400,6 +400,32 @@ The first terminal surface covers the core collaborative loop:
 - relay-agent composer mentions using visible `@name` text plus separate
   mention `p` tags, matching the desktop client.
 
+## Native GPUI Desktop Client (`buzz-desktop`)
+
+This workspace also includes `crates/buzz-desktop`, a native GPU-accelerated
+desktop client built with GPUI on top of the shared `buzz-app-core` crate. It
+uses the exact same identity store, workspace list, and local-first LMDB relay
+cache as `buzz-tui` without requiring Tauri or a WebView.
+
+Run the desktop client inside the Nix development shell:
+
+```bash
+nix develop -c just desktop-run --relay http://localhost:3000
+```
+
+Or build the wrapped desktop package with Nix:
+
+```bash
+just desktop-build
+```
+
+Verify formatting, lints, and headless GPUI unit tests for the desktop crate:
+
+```bash
+nix develop -c just desktop-check
+nix develop -c just desktop-test
+```
+
 ## Integration Notes
 
 Read-state uses the same NIP-78/NIP-RS event surface as Desktop:

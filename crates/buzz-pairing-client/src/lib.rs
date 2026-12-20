@@ -202,8 +202,6 @@ impl Drop for PairingSourceRuntime {
 enum RunError {
     #[error("invalid private key: {0}")]
     PrivateKey(String),
-    #[error("encode nsec: {0}")]
-    EncodeNsec(String),
     #[error("invalid relay URL: {0}")]
     RelayUrl(String),
     #[error("WebSocket connection failed: {0}")]
@@ -229,11 +227,8 @@ async fn run_source(
 ) -> Result<(), RunError> {
     let keys = Keys::parse(config.private_key.as_str())
         .map_err(|error| RunError::PrivateKey(error.to_string()))?;
-    let nsec = Zeroizing::new(
-        keys.secret_key()
-            .to_bech32()
-            .map_err(|error| RunError::EncodeNsec(error.to_string()))?,
-    );
+    let Ok(nsec_str) = keys.secret_key().to_bech32();
+    let nsec = Zeroizing::new(nsec_str);
     let relay_http_url = normalize_http_url(&config.relay_http_url)?;
     let relay_ws_url = http_to_ws_url(&relay_http_url)?;
     let pairing_relay_url = discover_pairing_relay(&relay_http_url, &relay_ws_url).await;

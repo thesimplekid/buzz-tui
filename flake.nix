@@ -1,11 +1,15 @@
 {
-  description = "Standalone Buzz terminal client";
+  description = "Standalone Buzz terminal and GPUI desktop clients";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, rust-overlay }:
     let
       cargoManifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
       version = cargoManifest.workspace.package.version;
@@ -15,15 +19,43 @@
         "x86_64-linux"
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
+      mkPkgs = system: import nixpkgs {
+        inherit system;
+        overlays = [ rust-overlay.overlays.default ];
+      };
+      mkRustToolchain = pkgs:
+        pkgs.rust-bin.stable."1.100.0".default.override {
+          extensions = [ "clippy" "rustfmt" "rust-src" ];
+        };
+      mkDesktopLinuxLibs = pkgs: with pkgs; [
+        fontconfig
+        freetype
+        libxkbcommon
+        openssl
+        vulkan-loader
+        wayland
+        libxcb
+        libx11
+        libxcursor
+        libxi
+        libxrandr
+      ];
     in
     {
       packages = forAllSystems (system:
         let
-          pkgs = import nixpkgs { inherit system; };
+          pkgs = mkPkgs system;
+          rustToolchain = mkRustToolchain pkgs;
+          rustPlatform = pkgs.makeRustPlatform {
+            cargo = rustToolchain;
+            rustc = rustToolchain;
+          };
+          isLinux = pkgs.stdenv.hostPlatform.isLinux;
           archSuffix = {
             "aarch64-linux" = "aarch64";
             "x86_64-linux" = "x86_64";
           }.${system} or null;
+          desktopLinuxLibs = mkDesktopLinuxLibs pkgs;
           staticBuildInputs = with pkgs.pkgsStatic; [ openssl ];
           staticEnvironment = {
             OPENSSL_STATIC = "1";
@@ -50,6 +82,24 @@
               mainProgram = "buzz-tui";
             };
           };
+          buzzDesktop = rustPlatform.buildRustPackage (commonArgs // {
+            pname = "buzz-desktop";
+            cargoBuildFlags = [
+              "-p"
+              "buzz-desktop"
+            ];
+            nativeBuildInputs = with pkgs; [ cmake pkg-config makeWrapper ];
+            buildInputs = if isLinux then desktopLinuxLibs else with pkgs; [ openssl ];
+            postFixup = pkgs.lib.optionalString isLinux ''
+              wrapProgram "$out/bin/buzz-desktop" \
+                --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath desktopLinuxLibs}"
+            '';
+            meta = {
+              description = "Native GPUI desktop client for Buzz";
+              license = pkgs.lib.licenses.asl20;
+              mainProgram = "buzz-desktop";
+            };
+          });
           buzzTuiStatic = pkgs.pkgsStatic.rustPlatform.buildRustPackage (commonArgs // staticEnvironment // {
             buildInputs = staticBuildInputs;
             postInstall = ''
@@ -62,10 +112,11 @@
           });
         in
         {
-          default = pkgs.rustPlatform.buildRustPackage (commonArgs // {
+          default = rustPlatform.buildRustPackage (commonArgs // {
             buildInputs = with pkgs; [ openssl ];
           });
-        } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+          buzz-desktop = buzzDesktop;
+        } // pkgs.lib.optionalAttrs isLinux {
           buzz-tui-static = buzzTuiStatic;
           buzz-tui-bundle = pkgs.runCommand "buzz-tui-${version}-${archSuffix}-bundle"
             {
@@ -92,20 +143,22 @@
 
       devShells = forAllSystems (system:
         let
-          pkgs = import nixpkgs { inherit system; };
+          pkgs = mkPkgs system;
+          rustToolchain = mkRustToolchain pkgs;
+          isLinux = pkgs.stdenv.hostPlatform.isLinux;
+          desktopLinuxLibs = mkDesktopLinuxLibs pkgs;
         in
         {
-          default = pkgs.mkShell {
-            packages = with pkgs; [
-              cargo
-              clippy
+          default = pkgs.mkShell ({
+            packages = (with pkgs; [
               cmake
               just
               pkg-config
-              rustc
-              rustfmt
-            ];
-          };
+            ]) ++ [ rustToolchain ];
+            buildInputs = if isLinux then desktopLinuxLibs else with pkgs; [ openssl ];
+          } // pkgs.lib.optionalAttrs isLinux {
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath desktopLinuxLibs;
+          });
         });
     };
 }

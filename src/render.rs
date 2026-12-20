@@ -108,11 +108,11 @@ fn block_spoiler_flags(lines: &[&str]) -> BlockSpoilerFlags {
             delimiters.push(index);
         }
     }
-    for pair in delimiters.chunks_exact(2) {
-        delimiter[pair[0]] = true;
-        delimiter[pair[1]] = true;
-        opener[pair[0]] = true;
-        for flag in inside.iter_mut().take(pair[1]).skip(pair[0] + 1) {
+    for &[start, end] in delimiters.as_chunks::<2>().0 {
+        delimiter[start] = true;
+        delimiter[end] = true;
+        opener[start] = true;
+        for flag in inside.iter_mut().take(end).skip(start + 1) {
             *flag = true;
         }
     }

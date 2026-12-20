@@ -1,0 +1,878 @@
+use buzz_app_core::client::{ConversationKind, Message};
+use buzz_app_core::refresh::RefreshKind;
+use gpui::{
+    div, prelude::*, px, ClipboardItem, Context, FontWeight, MouseButton, SharedString, Window,
+};
+
+use crate::app::{BuzzDesktop, RightPanel};
+use crate::state::{
+    channel_display_name, format_date_header, format_pubkey_label, format_timestamp, is_system_row,
+    parse_message_blocks, render_message_text, should_group_with_previous, MessageBlock,
+};
+use crate::theme;
+
+impl BuzzDesktop {
+    pub fn render_timeline(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let own_pk = self.own_pubkey_hex();
+        let header_channel = self.active_channel().cloned();
+        let channel_title = header_channel
+            .as_ref()
+            .map(|c| {
+                let prefix = if c.kind == ConversationKind::DirectMessage {
+                    "@"
+                } else {
+                    "#"
+                };
+                format!(
+                    "{prefix} {}",
+                    channel_display_name(c, own_pk.as_deref(), &self.profiles)
+                )
+            })
+            .unwrap_or_else(|| "Select a channel".to_string());
+        let channel_topic = header_channel
+            .as_ref()
+            .map(|c| {
+                if !c.topic.trim().is_empty() {
+                    c.topic.clone()
+                } else if !c.purpose.trim().is_empty() {
+                    c.purpose.clone()
+                } else {
+                    c.description.clone()
+                }
+            })
+            .unwrap_or_default();
+        let member_count = self.active_channel_members.len();
+        let active_id = self.active_channel_id.clone();
+        let is_muted = active_id
+            .as_deref()
+            .is_some_and(|id| self.muted_channel_ids.contains(id));
+        let typing_label = self.active_typing_label();
+
+        div()
+            .flex_1()
+            .h_full()
+            .bg(theme::color(theme::BG_MAIN))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(56.0))
+                    .px_4()
+                    .border_b_1()
+                    .border_color(theme::color(theme::BORDER))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .child(channel_title),
+                                    )
+                                    .when(member_count > 0, |el| {
+                                        el.child(
+                                            div()
+                                                .px_2()
+                                                .py(px(1.0))
+                                                .rounded_full()
+                                                .bg(theme::color(theme::BG_SURFACE))
+                                                .text_xs()
+                                                .text_color(theme::color(theme::TEXT_MUTED))
+                                                .child(format!("{member_count} members")),
+                                        )
+                                    }),
+                            )
+                            .when(!channel_topic.trim().is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::color(theme::TEXT_MUTED))
+                                        .child(channel_topic),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when_some(active_id.clone(), |el, id| {
+                                el.child(
+                                    div()
+                                        .id("hdr-mute")
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(theme::color(theme::BG_SURFACE))
+                                        .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                                        .text_xs()
+                                        .text_color(if is_muted {
+                                            theme::color(theme::WARNING)
+                                        } else {
+                                            theme::color(theme::TEXT_SECONDARY)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.toggle_channel_mute(id.clone(), cx);
+                                            }),
+                                        )
+                                        .child(if is_muted { "Muted" } else { "Mute" }),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("hdr-search")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if self.right_panel == RightPanel::Search {
+                                        theme::color(theme::ACCENT_SOFT)
+                                    } else {
+                                        theme::color(theme::BG_SURFACE)
+                                    })
+                                    .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                                    .text_xs()
+                                    .text_color(if self.right_panel == RightPanel::Search {
+                                        theme::color(theme::ACCENT)
+                                    } else {
+                                        theme::color(theme::TEXT_SECONDARY)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.open_search_panel(window, cx);
+                                        }),
+                                    )
+                                    .child("Search"),
+                            )
+                            .child(
+                                div()
+                                    .id("hdr-agents")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if self.right_panel == RightPanel::Agents {
+                                        theme::color(theme::ACCENT_SOFT)
+                                    } else {
+                                        theme::color(theme::BG_SURFACE)
+                                    })
+                                    .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                                    .text_xs()
+                                    .text_color(if self.right_panel == RightPanel::Agents {
+                                        theme::color(theme::ACCENT)
+                                    } else {
+                                        theme::color(theme::TEXT_SECONDARY)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.open_agents_panel(cx);
+                                        }),
+                                    )
+                                    .child("Agents"),
+                            )
+                            .child(
+                                div()
+                                    .id("hdr-refresh")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(theme::color(theme::BG_SURFACE))
+                                    .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                                    .text_xs()
+                                    .text_color(theme::color(theme::TEXT_SECONDARY))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.request_refresh(RefreshKind::Full);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child("↻"),
+                            ),
+                    ),
+            )
+            .when_some(self.banner_error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .bg(theme::color(theme::DANGER).opacity(0.15))
+                        .border_b_1()
+                        .border_color(theme::color(theme::DANGER))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(theme::color(theme::DANGER))
+                        .child(error)
+                        .child(
+                            div()
+                                .id("dismiss-error")
+                                .cursor_pointer()
+                                .px_2()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.banner_error = None;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child("✕"),
+                        ),
+                )
+            })
+            .when_some(self.banner_notice.clone(), |el, notice| {
+                el.child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .bg(theme::color(theme::ACCENT_SOFT))
+                        .border_b_1()
+                        .border_color(theme::color(theme::BORDER))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(theme::color(theme::ACCENT))
+                        .child(notice)
+                        .child(
+                            div()
+                                .id("dismiss-notice")
+                                .cursor_pointer()
+                                .px_2()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.banner_notice = None;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child("✕"),
+                        ),
+                )
+            })
+            .child(self.render_message_feed(cx))
+            .child(
+                div()
+                    .px_4()
+                    .pb_3()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme::color(theme::BORDER))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when_some(typing_label, |el, label| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::color(theme::ACCENT))
+                                .child(label),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().child(self.composer.clone()))
+                            .child(
+                                div()
+                                    .id("send-message-btn")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(theme::color(theme::ACCENT))
+                                    .hover(|s| s.bg(theme::color(theme::ACCENT_HOVER)))
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme::color(theme::ACCENT_TEXT))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            let text = this.composer.read(cx).text().to_string();
+                                            this.send_channel_message(text, cx);
+                                        }),
+                                    )
+                                    .child("Send"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::color(theme::TEXT_MUTED))
+                            .child(
+                                "Enter to send · Shift+Enter for newline · ⌘/Ctrl+K quick switcher",
+                            ),
+                    ),
+            )
+    }
+
+    fn render_message_feed(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let own_pk = self.own_pubkey_hex();
+        let messages = self.messages.clone();
+        let mut rows = Vec::with_capacity(messages.len());
+        let mut prev_date = String::new();
+
+        for (index, msg) in messages.iter().enumerate() {
+            let previous = index.checked_sub(1).and_then(|i| messages.get(i));
+            let date_header = format_date_header(msg.created_at);
+            let show_date = !date_header.is_empty() && date_header != prev_date;
+            if show_date {
+                prev_date = date_header.clone();
+            }
+            let grouped = !show_date && should_group_with_previous(previous, msg);
+            rows.push(self.render_message_row(
+                msg,
+                show_date.then_some(date_header),
+                grouped,
+                own_pk.as_deref(),
+                false,
+                cx,
+            ));
+        }
+
+        div()
+            .id("timeline-scroll")
+            .flex_1()
+            .overflow_y_scroll()
+            .px_4()
+            .py_3()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(self.window_has_more, |el| {
+                el.child(
+                    div().w_full().pb_2().flex().justify_center().child(
+                        div()
+                            .id("load-older-btn")
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(theme::color(theme::BG_SURFACE))
+                            .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                            .text_xs()
+                            .text_color(theme::color(theme::TEXT_SECONDARY))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.load_older_messages(cx);
+                                }),
+                            )
+                            .child(if self.loading_older {
+                                "Loading older messages…"
+                            } else {
+                                "Load older messages"
+                            }),
+                    ),
+                )
+            })
+            .when(self.messages.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .py_12()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::color(theme::TEXT_SECONDARY))
+                                .child(if self.active_channel_id.is_some() {
+                                    "No messages in this channel yet"
+                                } else {
+                                    "Choose a channel from the sidebar"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .child(
+                                    "Messages sync live from your Buzz relay and local LMDB cache.",
+                                ),
+                        ),
+                )
+            })
+            .children(rows)
+    }
+
+    pub fn render_message_row(
+        &self,
+        message: &Message,
+        date_divider: Option<String>,
+        grouped: bool,
+        own_pk: Option<&str>,
+        in_thread: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let rendered_body = render_message_text(message, &self.profiles);
+        let is_system = is_system_row(message);
+        let author_name = format_pubkey_label(&message.pubkey, &self.profiles);
+        let timestamp = format_timestamp(message.created_at);
+        let edited = message.edited_at.is_some();
+        let is_own = own_pk == Some(message.pubkey.as_str());
+        let summary = (!in_thread)
+            .then(|| self.thread_summaries.get(&message.id).cloned())
+            .flatten()
+            .filter(|s| s.reply_count > 0);
+        let reactions = self
+            .reactions_by_event
+            .get(&message.id)
+            .cloned()
+            .unwrap_or_default();
+        let blocks = parse_message_blocks(&rendered_body);
+
+        let msg_id = message.id.clone();
+        let copy_content = rendered_body.clone();
+
+        div()
+            .flex()
+            .flex_col()
+            .when_some(date_divider, |el, date| {
+                el.child(
+                    div()
+                        .py_3()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().flex_1().h(px(1.0)).bg(theme::color(theme::BORDER)))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::color(theme::TEXT_MUTED))
+                                .child(date),
+                        )
+                        .child(div().flex_1().h(px(1.0)).bg(theme::color(theme::BORDER))),
+                )
+            })
+            .child(if is_system {
+                div()
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .text_xs()
+                    .text_color(theme::color(theme::TEXT_MUTED))
+                    .child(format!("{timestamp}  {rendered_body}"))
+            } else {
+                let reply_id = msg_id.clone();
+                let react_thumbs_id = msg_id.clone();
+                let react_party_id = msg_id.clone();
+                let react_heart_id = msg_id.clone();
+                let delete_id = msg_id.clone();
+                let thread_btn_id = msg_id.clone();
+                let own_pk_owned = own_pk.map(str::to_string);
+
+                div()
+                    .px_2()
+                    .py(if grouped { px(2.0) } else { px(6.0) })
+                    .rounded_md()
+                    .hover(|s| s.bg(theme::color(theme::BG_SURFACE).opacity(0.45)))
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_3()
+                    .child(if grouped {
+                        div()
+                            .w(px(34.0))
+                            .pt(px(2.0))
+                            .text_xs()
+                            .text_color(theme::color(theme::TEXT_MUTED))
+                            .child(timestamp.clone())
+                    } else {
+                        div()
+                            .size(px(34.0))
+                            .rounded_md()
+                            .bg(theme::avatar_color(&message.pubkey))
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(theme::initials(&author_name))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .overflow_hidden()
+                            .when(!grouped, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(theme::color(
+                                                            theme::TEXT_PRIMARY,
+                                                        ))
+                                                        .child(author_name),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme::color(theme::TEXT_MUTED))
+                                                        .child(timestamp),
+                                                )
+                                                .when(edited, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(theme::color(
+                                                                theme::TEXT_MUTED,
+                                                            ))
+                                                            .child("(edited)"),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .when(!in_thread, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "act-reply-{reply_id}"
+                                                            )))
+                                                            .px_1()
+                                                            .rounded_sm()
+                                                            .cursor_pointer()
+                                                            .text_xs()
+                                                            .text_color(theme::color(
+                                                                theme::TEXT_MUTED,
+                                                            ))
+                                                            .hover(|s| {
+                                                                s.bg(theme::color(
+                                                                    theme::BG_SURFACE_HOVER,
+                                                                ))
+                                                                .text_color(theme::color(
+                                                                    theme::TEXT_PRIMARY,
+                                                                ))
+                                                            })
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.open_thread(
+                                                                            reply_id.clone(),
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                ),
+                                                            )
+                                                            .child("Reply"),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "act-up-{react_thumbs_id}"
+                                                        )))
+                                                        .px_1()
+                                                        .rounded_sm()
+                                                        .cursor_pointer()
+                                                        .text_xs()
+                                                        .hover(|s| {
+                                                            s.bg(theme::color(
+                                                                theme::BG_SURFACE_HOVER,
+                                                            ))
+                                                        })
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                this.toggle_reaction(
+                                                                    react_thumbs_id.clone(),
+                                                                    "👍".to_string(),
+                                                                    cx,
+                                                                );
+                                                            }),
+                                                        )
+                                                        .child("👍"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "act-party-{react_party_id}"
+                                                        )))
+                                                        .px_1()
+                                                        .rounded_sm()
+                                                        .cursor_pointer()
+                                                        .text_xs()
+                                                        .hover(|s| {
+                                                            s.bg(theme::color(
+                                                                theme::BG_SURFACE_HOVER,
+                                                            ))
+                                                        })
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                this.toggle_reaction(
+                                                                    react_party_id.clone(),
+                                                                    "🎉".to_string(),
+                                                                    cx,
+                                                                );
+                                                            }),
+                                                        )
+                                                        .child("🎉"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "act-heart-{react_heart_id}"
+                                                        )))
+                                                        .px_1()
+                                                        .rounded_sm()
+                                                        .cursor_pointer()
+                                                        .text_xs()
+                                                        .hover(|s| {
+                                                            s.bg(theme::color(
+                                                                theme::BG_SURFACE_HOVER,
+                                                            ))
+                                                        })
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                this.toggle_reaction(
+                                                                    react_heart_id.clone(),
+                                                                    "❤️".to_string(),
+                                                                    cx,
+                                                                );
+                                                            }),
+                                                        )
+                                                        .child("❤️"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "act-copy-{msg_id}"
+                                                        )))
+                                                        .px_1()
+                                                        .rounded_sm()
+                                                        .cursor_pointer()
+                                                        .text_xs()
+                                                        .text_color(theme::color(theme::TEXT_MUTED))
+                                                        .hover(|s| {
+                                                            s.bg(theme::color(
+                                                                theme::BG_SURFACE_HOVER,
+                                                            ))
+                                                            .text_color(theme::color(
+                                                                theme::TEXT_PRIMARY,
+                                                            ))
+                                                        })
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                cx.write_to_clipboard(
+                                                                    ClipboardItem::new_string(
+                                                                        copy_content.clone(),
+                                                                    ),
+                                                                );
+                                                                this.banner_notice = Some(
+                                                                    "Copied message".to_string(),
+                                                                );
+                                                                cx.notify();
+                                                            }),
+                                                        )
+                                                        .child("Copy"),
+                                                )
+                                                .when(is_own, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "act-del-{delete_id}"
+                                                            )))
+                                                            .px_1()
+                                                            .rounded_sm()
+                                                            .cursor_pointer()
+                                                            .text_xs()
+                                                            .text_color(theme::color(
+                                                                theme::TEXT_MUTED,
+                                                            ))
+                                                            .hover(|s| {
+                                                                s.bg(theme::color(theme::DANGER)
+                                                                    .opacity(0.2))
+                                                                    .text_color(theme::color(
+                                                                        theme::DANGER,
+                                                                    ))
+                                                            })
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.delete_message(
+                                                                            delete_id.clone(),
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                ),
+                                                            )
+                                                            .child("Del"),
+                                                    )
+                                                }),
+                                        ),
+                                )
+                            })
+                            .children(blocks.into_iter().map(|block| {
+                                match block {
+                                    MessageBlock::Paragraph(text) => div()
+                                        .text_sm()
+                                        .text_color(theme::color(theme::TEXT_PRIMARY))
+                                        .child(text),
+                                    MessageBlock::Quote(text) => div()
+                                        .pl_3()
+                                        .py_1()
+                                        .border_l_2()
+                                        .border_color(theme::color(theme::ACCENT))
+                                        .text_sm()
+                                        .text_color(theme::color(theme::TEXT_SECONDARY))
+                                        .child(text),
+                                    MessageBlock::CodeBlock { language, code } => div()
+                                        .my_1()
+                                        .p_2()
+                                        .rounded_md()
+                                        .bg(theme::color(theme::BG_CODE))
+                                        .border_1()
+                                        .border_color(theme::color(theme::BORDER))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .when_some(language, |el, lang| {
+                                            el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme::color(theme::TEXT_MUTED))
+                                                    .child(lang),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme::color(theme::TEXT_PRIMARY))
+                                                .child(code),
+                                        ),
+                                }
+                            }))
+                            .when(!reactions.is_empty(), |el| {
+                                let event_id_for_rx = msg_id.clone();
+                                el.child(div().pt_1().flex().flex_wrap().gap_1().children(
+                                    reactions.into_iter().enumerate().map(|(idx, reaction)| {
+                                        let reacted = own_pk_owned
+                                            .as_ref()
+                                            .is_some_and(|pk| reaction.pubkeys.contains(pk));
+                                        let rx_event_id = event_id_for_rx.clone();
+                                        let rx_emoji = reaction.emoji.clone();
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "rx-{rx_event_id}-{idx}"
+                                            )))
+                                            .px_2()
+                                            .py(px(2.0))
+                                            .rounded_full()
+                                            .cursor_pointer()
+                                            .border_1()
+                                            .border_color(if reacted {
+                                                theme::color(theme::ACCENT)
+                                            } else {
+                                                theme::color(theme::BORDER)
+                                            })
+                                            .bg(if reacted {
+                                                theme::color(theme::ACCENT_SOFT)
+                                            } else {
+                                                theme::color(theme::BG_SURFACE)
+                                            })
+                                            .text_xs()
+                                            .text_color(theme::color(theme::TEXT_PRIMARY))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_reaction(
+                                                        rx_event_id.clone(),
+                                                        rx_emoji.clone(),
+                                                        cx,
+                                                    );
+                                                }),
+                                            )
+                                            .child(format!("{} {}", reaction.emoji, reaction.count))
+                                    }),
+                                ))
+                            })
+                            .when_some(summary, |el, summary| {
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "thread-pill-{thread_btn_id}"
+                                        )))
+                                        .mt_1()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(theme::color(theme::BG_SURFACE))
+                                        .hover(|s| s.bg(theme::color(theme::BG_SURFACE_HOVER)))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::color(theme::INFO))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.open_thread(thread_btn_id.clone(), cx);
+                                            }),
+                                        )
+                                        .child(format!(
+                                            "{} {} →",
+                                            summary.reply_count,
+                                            if summary.reply_count == 1 {
+                                                "reply"
+                                            } else {
+                                                "replies"
+                                            }
+                                        )),
+                                )
+                            }),
+                    )
+            })
+    }
+}
