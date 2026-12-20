@@ -10,6 +10,7 @@ mod state;
 mod text_input;
 mod theme;
 mod timeline;
+mod views;
 
 use std::path::PathBuf;
 

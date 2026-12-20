@@ -3,8 +3,11 @@ use std::time::Duration;
 
 use buzz_app_core::client::app_data::ChannelPreferenceStoreKind;
 use buzz_app_core::client::{
-    timeline_profile_pubkeys, ChannelMessageSurface, ChannelPreferenceKind, CreateChannelOptions,
-    Message, PresenceStatus, Reaction, TuiRelayClient, UserProfile, WindowCursor,
+    timeline_profile_pubkeys, AgentTurnMetric, CanvasDocument, ChannelMessageSurface,
+    ChannelPreferenceKind, Contact, CreateChannelOptions, GitIssue, GitPatch, GitPullRequest,
+    ListNotesOptions, LongFormNoteOptions, MemoryEntry, Message, ModerationReport, Note,
+    NoteAuthor, PresenceStatus, ProfileField, Reaction, Reminder, ReminderTarget, RepoProject,
+    TuiRelayClient, UserProfile, UserStatus, WindowCursor, Workflow, WorkflowRun,
     CHANNEL_WINDOW_PAGE_LIMIT,
 };
 use buzz_app_core::live::{
@@ -120,6 +123,102 @@ pub enum RuntimeCommand {
         creds: WorkspaceCredentials,
         status: PresenceStatus,
     },
+    LoadFeed {
+        creds: WorkspaceCredentials,
+        feed_type: Option<&'static str>,
+    },
+    LoadPulse {
+        creds: WorkspaceCredentials,
+        mine_only: bool,
+    },
+    PublishPulseNote {
+        creds: WorkspaceCredentials,
+        content: String,
+    },
+    LoadCanvas {
+        creds: WorkspaceCredentials,
+        channel_id: String,
+    },
+    SaveCanvas {
+        creds: WorkspaceCredentials,
+        channel_id: String,
+        content: String,
+    },
+    LoadWorkflows {
+        creds: WorkspaceCredentials,
+        channel_id: String,
+    },
+    LoadWorkflowRuns {
+        creds: WorkspaceCredentials,
+        workflow_id: String,
+    },
+    TriggerWorkflow {
+        creds: WorkspaceCredentials,
+        workflow_id: String,
+    },
+    LoadRepos {
+        creds: WorkspaceCredentials,
+    },
+    LoadRepoDetails {
+        creds: WorkspaceCredentials,
+        repo_owner: String,
+        repo_id: String,
+    },
+    LoadNotes {
+        creds: WorkspaceCredentials,
+        mine_only: bool,
+    },
+    SaveNote {
+        creds: WorkspaceCredentials,
+        options: LongFormNoteOptions,
+    },
+    DeleteNote {
+        creds: WorkspaceCredentials,
+        slug: String,
+    },
+    LoadReminders {
+        creds: WorkspaceCredentials,
+    },
+    CreateReminder {
+        creds: WorkspaceCredentials,
+        note: String,
+        not_before: u64,
+        target: ReminderTarget,
+    },
+    CompleteReminder {
+        creds: WorkspaceCredentials,
+        reminder: Reminder,
+    },
+    CancelReminder {
+        creds: WorkspaceCredentials,
+        reminder: Reminder,
+    },
+    LoadProfileView {
+        creds: WorkspaceCredentials,
+    },
+    UpdateProfileField {
+        creds: WorkspaceCredentials,
+        field: ProfileField,
+        value: String,
+    },
+    UpdateUserStatus {
+        creds: WorkspaceCredentials,
+        emoji: String,
+        text: String,
+    },
+    DismissModerationReport {
+        creds: WorkspaceCredentials,
+        report_id: String,
+    },
+    LoadAgentMemory {
+        creds: WorkspaceCredentials,
+        agent_pubkey: String,
+    },
+    LoadAgentMemoryBody {
+        creds: WorkspaceCredentials,
+        agent_pubkey: String,
+        slug: String,
+    },
     Shutdown,
 }
 
@@ -180,6 +279,57 @@ pub enum RuntimeEvent {
         query: String,
         messages: Result<Vec<Message>, String>,
         profiles: Vec<UserProfile>,
+    },
+    FeedLoaded {
+        messages: Result<Vec<Message>, String>,
+        profiles: Vec<UserProfile>,
+    },
+    PulseLoaded {
+        messages: Result<Vec<Message>, String>,
+        profiles: Vec<UserProfile>,
+    },
+    CanvasLoaded {
+        channel_id: String,
+        canvas: Result<CanvasDocument, String>,
+    },
+    WorkflowsLoaded {
+        channel_id: String,
+        workflows: Result<Vec<Workflow>, String>,
+    },
+    WorkflowRunsLoaded {
+        workflow_id: String,
+        runs: Result<Vec<WorkflowRun>, String>,
+    },
+    ReposLoaded {
+        repos: Result<Vec<RepoProject>, String>,
+    },
+    RepoDetailsLoaded {
+        repo_id: String,
+        issues: Result<Vec<GitIssue>, String>,
+        prs: Result<Vec<GitPullRequest>, String>,
+        patches: Result<Vec<GitPatch>, String>,
+    },
+    NotesLoaded {
+        notes: Result<Vec<Note>, String>,
+    },
+    RemindersLoaded {
+        reminders: Result<Vec<Reminder>, String>,
+    },
+    ProfileViewLoaded {
+        profile: Option<UserProfile>,
+        status: Option<UserStatus>,
+        contacts: Vec<Contact>,
+        reports: Vec<ModerationReport>,
+        metrics: Vec<AgentTurnMetric>,
+    },
+    AgentMemoryLoaded {
+        agent_pubkey: String,
+        entries: Result<Vec<MemoryEntry>, String>,
+    },
+    AgentMemoryBodyLoaded {
+        agent_pubkey: String,
+        slug: String,
+        body: Result<String, String>,
     },
     Notice(String),
     Error(String),
@@ -885,6 +1035,660 @@ async fn run_actor(
                                         .await;
                                 }
                             }
+                        });
+                    }
+                    RuntimeCommand::LoadFeed { creds, feed_type } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            let client = match build_client(&creds) {
+                                Ok(c) => c,
+                                Err(error) => {
+                                    let _ = tx
+                                        .send(RuntimeEvent::FeedLoaded {
+                                            messages: Err(error),
+                                            profiles: Vec::new(),
+                                        })
+                                        .await;
+                                    return;
+                                }
+                            };
+                            let filter =
+                                TuiRelayClient::feed_filter(client.public_key(), feed_type, 80);
+                            match client.query_messages(&[filter]).await {
+                                Ok(views) => {
+                                    let messages: Vec<Message> =
+                                        views.into_iter().map(Message::from).collect();
+                                    let profiles =
+                                        hydrate_message_profiles(&client, &messages).await;
+                                    let _ = tx
+                                        .send(RuntimeEvent::FeedLoaded {
+                                            messages: Ok(messages),
+                                            profiles,
+                                        })
+                                        .await;
+                                }
+                                Err(error) => {
+                                    let _ = tx
+                                        .send(RuntimeEvent::FeedLoaded {
+                                            messages: Err(error.to_string()),
+                                            profiles: Vec::new(),
+                                        })
+                                        .await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::LoadPulse { creds, mine_only } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            let client = match build_client(&creds) {
+                                Ok(c) => c,
+                                Err(error) => {
+                                    let _ = tx
+                                        .send(RuntimeEvent::PulseLoaded {
+                                            messages: Err(error),
+                                            profiles: Vec::new(),
+                                        })
+                                        .await;
+                                    return;
+                                }
+                            };
+                            let own_pk = client.public_key_hex();
+                            let result = if mine_only {
+                                client
+                                    .social_user_notes(&own_pk, 60)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            } else {
+                                let contacts = client.contact_list(&own_pk).await.unwrap_or_default();
+                                let mut authors: Vec<String> = contacts
+                                    .into_iter()
+                                    .map(|c| c.pubkey)
+                                    .filter(|pk| !pk.is_empty())
+                                    .collect();
+                                authors.push(own_pk);
+                                authors.sort();
+                                authors.dedup();
+                                let filter = serde_json::json!({
+                                    "kinds": [buzz_core::kind::KIND_TEXT_NOTE],
+                                    "authors": authors,
+                                    "limit": 80,
+                                });
+                                client
+                                    .query_messages(&[filter])
+                                    .await
+                                    .map(|views| views.into_iter().map(Message::from).collect())
+                                    .map_err(|e| e.to_string())
+                            };
+                            match result {
+                                Ok(mut messages) => {
+                                    messages.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+                                    let profiles =
+                                        hydrate_message_profiles(&client, &messages).await;
+                                    let _ = tx
+                                        .send(RuntimeEvent::PulseLoaded {
+                                            messages: Ok(messages),
+                                            profiles,
+                                        })
+                                        .await;
+                                }
+                                Err(error) => {
+                                    let _ = tx
+                                        .send(RuntimeEvent::PulseLoaded {
+                                            messages: Err(error),
+                                            profiles: Vec::new(),
+                                        })
+                                        .await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::PublishPulseNote { creds, content } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => match client.publish_social_note(&content, None).await
+                                {
+                                    Ok(_) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Notice(
+                                                "Published Pulse note".to_string(),
+                                            ))
+                                            .await;
+                                    }
+                                    Err(error) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Error(format!(
+                                                "Pulse publish failed: {error}"
+                                            )))
+                                            .await;
+                                    }
+                                },
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::LoadCanvas { creds, channel_id } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            let canvas = match build_client(&creds) {
+                                Ok(client) => client
+                                    .get_canvas(&channel_id)
+                                    .await
+                                    .map_err(|e| e.to_string()),
+                                Err(error) => Err(error),
+                            };
+                            let _ = tx
+                                .send(RuntimeEvent::CanvasLoaded { channel_id, canvas })
+                                .await;
+                        });
+                    }
+                    RuntimeCommand::SaveCanvas {
+                        creds,
+                        channel_id,
+                        content,
+                    } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => match client.set_canvas(&channel_id, &content).await
+                                {
+                                    Ok(_) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::CanvasLoaded {
+                                                channel_id: channel_id.clone(),
+                                                canvas: Ok(CanvasDocument {
+                                                    channel_id,
+                                                    content: Some(content),
+                                                }),
+                                            })
+                                            .await;
+                                        let _ = tx
+                                            .send(RuntimeEvent::Notice("Canvas saved".to_string()))
+                                            .await;
+                                    }
+                                    Err(error) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Error(format!(
+                                                "Save canvas failed: {error}"
+                                            )))
+                                            .await;
+                                    }
+                                },
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::LoadWorkflows { creds, channel_id } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            let workflows = match build_client(&creds) {
+                                Ok(client) => client
+                                    .list_workflows(&channel_id)
+                                    .await
+                                    .map_err(|e| e.to_string()),
+                                Err(error) => Err(error),
+                            };
+                            let _ = tx
+                                .send(RuntimeEvent::WorkflowsLoaded {
+                                    channel_id,
+                                    workflows,
+                                })
+                                .await;
+                        });
+                    }
+                    RuntimeCommand::LoadWorkflowRuns { creds, workflow_id } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            let runs = match build_client(&creds) {
+                                Ok(client) => client
+                                    .get_workflow_runs(&workflow_id)
+                                    .await
+                                    .map_err(|e| e.to_string()),
+                                Err(error) => Err(error),
+                            };
+                            let _ = tx
+                                .send(RuntimeEvent::WorkflowRunsLoaded { workflow_id, runs })
+                                .await;
+                        });
+                    }
+                    RuntimeCommand::TriggerWorkflow { creds, workflow_id } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => match client.trigger_workflow(&workflow_id, None).await
+                                {
+                                    Ok(_) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Notice(
+                                                "Workflow triggered".to_string(),
+                                            ))
+                                            .await;
+                                        let runs = client
+                                            .get_workflow_runs(&workflow_id)
+                                            .await
+                                            .map_err(|e| e.to_string());
+                                        let _ = tx
+                                            .send(RuntimeEvent::WorkflowRunsLoaded {
+                                                workflow_id,
+                                                runs,
+                                            })
+                                            .await;
+                                    }
+                                    Err(error) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Error(format!(
+                                                "Trigger failed: {error}"
+                                            )))
+                                            .await;
+                                    }
+                                },
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::LoadRepos { creds } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            let repos = match build_client(&creds) {
+                                Ok(client) => client.list_repos().await.map_err(|e| e.to_string()),
+                                Err(error) => Err(error),
+                            };
+                            let _ = tx.send(RuntimeEvent::ReposLoaded { repos }).await;
+                        });
+                    }
+                    RuntimeCommand::LoadRepoDetails {
+                        creds,
+                        repo_owner,
+                        repo_id,
+                    } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => {
+                                    let (issues, prs, patches) = tokio::join!(
+                                        client.list_repo_issues(&repo_owner, &repo_id, 50),
+                                        client.list_repo_pull_requests(&repo_owner, &repo_id, 50),
+                                        client.list_repo_patches(&repo_owner, &repo_id, 50),
+                                    );
+                                    let _ = tx
+                                        .send(RuntimeEvent::RepoDetailsLoaded {
+                                            repo_id,
+                                            issues: issues.map_err(|e| e.to_string()),
+                                            prs: prs.map_err(|e| e.to_string()),
+                                            patches: patches.map_err(|e| e.to_string()),
+                                        })
+                                        .await;
+                                }
+                                Err(error) => {
+                                    let _ = tx
+                                        .send(RuntimeEvent::RepoDetailsLoaded {
+                                            repo_id,
+                                            issues: Err(error.clone()),
+                                            prs: Err(error.clone()),
+                                            patches: Err(error),
+                                        })
+                                        .await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::LoadNotes { creds, mine_only } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            let notes = match build_client(&creds) {
+                                Ok(client) => client
+                                    .list_notes_with(&ListNotesOptions {
+                                        author: if mine_only {
+                                            NoteAuthor::Me
+                                        } else {
+                                            NoteAuthor::All
+                                        },
+                                        tag: None,
+                                        limit: 60,
+                                    })
+                                    .await
+                                    .map_err(|e| e.to_string()),
+                                Err(error) => Err(error),
+                            };
+                            let _ = tx.send(RuntimeEvent::NotesLoaded { notes }).await;
+                        });
+                    }
+                    RuntimeCommand::SaveNote { creds, options } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => match client.set_note(&options).await {
+                                    Ok(_) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Notice("Note saved".to_string()))
+                                            .await;
+                                        let notes = client
+                                            .list_notes_with(&ListNotesOptions {
+                                                author: NoteAuthor::Me,
+                                                tag: None,
+                                                limit: 60,
+                                            })
+                                            .await
+                                            .map_err(|e| e.to_string());
+                                        let _ = tx.send(RuntimeEvent::NotesLoaded { notes }).await;
+                                    }
+                                    Err(error) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Error(format!(
+                                                "Save note failed: {error}"
+                                            )))
+                                            .await;
+                                    }
+                                },
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::DeleteNote { creds, slug } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => match client.delete_note(&slug).await {
+                                    Ok(_) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Notice(format!(
+                                                "Deleted note '{slug}'"
+                                            )))
+                                            .await;
+                                        let notes = client
+                                            .list_notes_with(&ListNotesOptions {
+                                                author: NoteAuthor::Me,
+                                                tag: None,
+                                                limit: 60,
+                                            })
+                                            .await
+                                            .map_err(|e| e.to_string());
+                                        let _ = tx.send(RuntimeEvent::NotesLoaded { notes }).await;
+                                    }
+                                    Err(error) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Error(format!(
+                                                "Delete note failed: {error}"
+                                            )))
+                                            .await;
+                                    }
+                                },
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::LoadReminders { creds } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            let reminders = match build_client(&creds) {
+                                Ok(client) => {
+                                    client.fetch_reminders().await.map_err(|e| e.to_string())
+                                }
+                                Err(error) => Err(error),
+                            };
+                            let _ = tx.send(RuntimeEvent::RemindersLoaded { reminders }).await;
+                        });
+                    }
+                    RuntimeCommand::CreateReminder {
+                        creds,
+                        note,
+                        not_before,
+                        target,
+                    } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => {
+                                    match client
+                                        .create_reminder(target, not_before, Some(note))
+                                        .await
+                                    {
+                                        Ok(_) => {
+                                            let _ = tx
+                                                .send(RuntimeEvent::Notice(
+                                                    "Reminder created".to_string(),
+                                                ))
+                                                .await;
+                                            let reminders = client
+                                                .fetch_reminders()
+                                                .await
+                                                .map_err(|e| e.to_string());
+                                            let _ = tx
+                                                .send(RuntimeEvent::RemindersLoaded { reminders })
+                                                .await;
+                                        }
+                                        Err(error) => {
+                                            let _ = tx
+                                                .send(RuntimeEvent::Error(format!(
+                                                    "Create reminder failed: {error}"
+                                                )))
+                                                .await;
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::CompleteReminder { creds, reminder } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => match client.complete_reminder(&reminder).await {
+                                    Ok(_) => {
+                                        let reminders = client
+                                            .fetch_reminders()
+                                            .await
+                                            .map_err(|e| e.to_string());
+                                        let _ = tx
+                                            .send(RuntimeEvent::RemindersLoaded { reminders })
+                                            .await;
+                                    }
+                                    Err(error) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Error(format!(
+                                                "Complete reminder failed: {error}"
+                                            )))
+                                            .await;
+                                    }
+                                },
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::CancelReminder { creds, reminder } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => match client.cancel_reminder(&reminder).await {
+                                    Ok(_) => {
+                                        let reminders = client
+                                            .fetch_reminders()
+                                            .await
+                                            .map_err(|e| e.to_string());
+                                        let _ = tx
+                                            .send(RuntimeEvent::RemindersLoaded { reminders })
+                                            .await;
+                                    }
+                                    Err(error) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Error(format!(
+                                                "Cancel reminder failed: {error}"
+                                            )))
+                                            .await;
+                                    }
+                                },
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::LoadProfileView { creds } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            if let Ok(client) = build_client(&creds) {
+                                let pk = client.public_key_hex();
+                                let (profile, status, contacts, reports, metrics) = tokio::join!(
+                                    client.current_profile(),
+                                    client.user_status(&pk),
+                                    client.contact_list(&pk),
+                                    client.moderation_reports(),
+                                    client.agent_turn_metrics(30),
+                                );
+                                let _ = tx
+                                    .send(RuntimeEvent::ProfileViewLoaded {
+                                        profile: profile.ok().flatten(),
+                                        status: status.ok().flatten(),
+                                        contacts: contacts.unwrap_or_default(),
+                                        reports: reports.unwrap_or_default(),
+                                        metrics: metrics.unwrap_or_default(),
+                                    })
+                                    .await;
+                            }
+                        });
+                    }
+                    RuntimeCommand::UpdateProfileField {
+                        creds,
+                        field,
+                        value,
+                    } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => match client.set_profile_field(field, &value).await {
+                                    Ok(_) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Notice(
+                                                "Profile updated".to_string(),
+                                            ))
+                                            .await;
+                                    }
+                                    Err(error) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Error(format!(
+                                                "Profile update failed: {error}"
+                                            )))
+                                            .await;
+                                    }
+                                },
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::UpdateUserStatus { creds, emoji, text } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => match client.set_user_status(&text, &emoji).await {
+                                    Ok(_) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Notice(
+                                                "Status updated".to_string(),
+                                            ))
+                                            .await;
+                                    }
+                                    Err(error) => {
+                                        let _ = tx
+                                            .send(RuntimeEvent::Error(format!(
+                                                "Status update failed: {error}"
+                                            )))
+                                            .await;
+                                    }
+                                },
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::DismissModerationReport { creds, report_id } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            match build_client(&creds) {
+                                Ok(client) => {
+                                    match client.dismiss_moderation_report(&report_id).await {
+                                        Ok(_) => {
+                                            let _ = tx
+                                                .send(RuntimeEvent::Notice(
+                                                    "Report dismissed".to_string(),
+                                                ))
+                                                .await;
+                                        }
+                                        Err(error) => {
+                                            let _ = tx
+                                                .send(RuntimeEvent::Error(format!(
+                                                    "Dismiss failed: {error}"
+                                                )))
+                                                .await;
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = tx.send(RuntimeEvent::Error(error)).await;
+                                }
+                            }
+                        });
+                    }
+                    RuntimeCommand::LoadAgentMemory {
+                        creds,
+                        agent_pubkey,
+                    } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            let entries = match build_client(&creds) {
+                                Ok(client) => client
+                                    .list_memory(&agent_pubkey)
+                                    .await
+                                    .map_err(|e| e.to_string()),
+                                Err(error) => Err(error),
+                            };
+                            let _ = tx
+                                .send(RuntimeEvent::AgentMemoryLoaded {
+                                    agent_pubkey,
+                                    entries,
+                                })
+                                .await;
+                        });
+                    }
+                    RuntimeCommand::LoadAgentMemoryBody {
+                        creds,
+                        agent_pubkey,
+                        slug,
+                    } => {
+                        let tx = event_tx.clone();
+                        tokio::spawn(async move {
+                            let body = match build_client(&creds) {
+                                Ok(client) => client
+                                    .get_memory(&agent_pubkey, &slug)
+                                    .await
+                                    .map_err(|e| e.to_string()),
+                                Err(error) => Err(error),
+                            };
+                            let _ = tx
+                                .send(RuntimeEvent::AgentMemoryBodyLoaded {
+                                    agent_pubkey,
+                                    slug,
+                                    body,
+                                })
+                                .await;
                         });
                     }
                 }

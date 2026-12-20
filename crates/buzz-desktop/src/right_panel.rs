@@ -11,6 +11,7 @@ impl BuzzDesktop {
             RightPanel::Thread => "Thread",
             RightPanel::Agents => "Relay Agents",
             RightPanel::Search => "Search Messages",
+            RightPanel::Canvas => "Channel Canvas",
             RightPanel::None => "",
         };
 
@@ -63,6 +64,7 @@ impl BuzzDesktop {
                 RightPanel::Thread => self.render_thread_panel_body(cx).into_any_element(),
                 RightPanel::Agents => self.render_agents_panel_body(cx).into_any_element(),
                 RightPanel::Search => self.render_search_panel_body(cx).into_any_element(),
+                RightPanel::Canvas => self.render_canvas_panel_body(cx).into_any_element(),
                 RightPanel::None => div().into_any_element(),
             })
     }
@@ -180,6 +182,11 @@ impl BuzzDesktop {
     fn render_agents_panel_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme::current(cx);
         let agents = self.agents.clone();
+        let own_pk = self.own_pubkey_hex();
+        let selected_mem_agent = self.selected_memory_agent.clone();
+        let mem_entries = self.agent_memory_entries.clone();
+        let mem_body = self.selected_memory_body.clone();
+        let turn_metrics = self.agent_turn_metrics.clone();
 
         div()
             .id("agents-scroll")
@@ -221,6 +228,12 @@ impl BuzzDesktop {
                 .collect::<Vec<_>>()
                 .join(" · ");
                 let dm_pubkey = agent.pubkey.clone();
+                let mem_pubkey = agent.pubkey.clone();
+                let owned_by_me = own_pk.is_some() && agent.owner_pubkey == own_pk;
+                let latest_metric = turn_metrics
+                    .iter()
+                    .find(|m| m.agent_pubkey == agent.pubkey)
+                    .cloned();
                 let name = if agent.name.trim().is_empty() {
                     format_pubkey_label(&agent.pubkey, &self.profiles)
                 } else {
@@ -257,23 +270,60 @@ impl BuzzDesktop {
                             )
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("dm-agent-{}", agent.pubkey)))
-                                    .px_2()
-                                    .py(px(2.0))
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(theme::color(palette.accent))
-                                    .hover(|s| s.bg(theme::color(palette.accent_hover)))
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::color(palette.accent_text))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.open_dm_with(dm_pubkey.clone(), cx);
-                                        }),
-                                    )
-                                    .child("DM"),
+                                    .flex()
+                                    .gap_1()
+                                    .when(owned_by_me, |el| {
+                                        el.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "mem-agent-{}",
+                                                    agent.pubkey
+                                                )))
+                                                .px_2()
+                                                .py(px(2.0))
+                                                .rounded_md()
+                                                .cursor_pointer()
+                                                .bg(theme::color(palette.bg_input))
+                                                .hover(|s| {
+                                                    s.bg(theme::color(palette.bg_surface_hover))
+                                                })
+                                                .text_xs()
+                                                .text_color(theme::color(palette.info))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.load_agent_memory(
+                                                            mem_pubkey.clone(),
+                                                            cx,
+                                                        );
+                                                    }),
+                                                )
+                                                .child("Memory"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "dm-agent-{}",
+                                                agent.pubkey
+                                            )))
+                                            .px_2()
+                                            .py(px(2.0))
+                                            .rounded_md()
+                                            .cursor_pointer()
+                                            .bg(theme::color(palette.accent))
+                                            .hover(|s| s.bg(theme::color(palette.accent_hover)))
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme::color(palette.accent_text))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.open_dm_with(dm_pubkey.clone(), cx);
+                                                }),
+                                            )
+                                            .child("DM"),
+                                    ),
                             ),
                     )
                     .when(!subtitle.is_empty(), |el| {
@@ -282,6 +332,19 @@ impl BuzzDesktop {
                                 .text_xs()
                                 .text_color(theme::color(palette.text_secondary))
                                 .child(subtitle),
+                        )
+                    })
+                    .when_some(latest_metric, |el, metric| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::color(palette.info))
+                                .child(format!(
+                                    "Last turn: {} tokens · ${:.4} · {}",
+                                    metric.total_tokens.unwrap_or(0),
+                                    metric.cost_usd.unwrap_or(0.0),
+                                    metric.stop_reason.unwrap_or_else(|| "ok".to_string())
+                                )),
                         )
                     })
                     .when(!agent.capabilities.is_empty(), |el| {
@@ -299,6 +362,193 @@ impl BuzzDesktop {
                         ))
                     })
             }))
+            .when_some(selected_mem_agent, |el, agent_pk| {
+                el.child(
+                    div()
+                        .mt_2()
+                        .p_3()
+                        .rounded_lg()
+                        .bg(theme::color(palette.bg_code))
+                        .border_1()
+                        .border_color(theme::color(palette.border_strong))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme::color(palette.accent))
+                                .child("DECRYPTED AGENT MEMORY (READ-ONLY)"),
+                        )
+                        .when(mem_entries.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::color(palette.text_muted))
+                                    .child("No engram memory entries found."),
+                            )
+                        })
+                        .children(mem_entries.into_iter().map(|entry| {
+                            let pk = agent_pk.clone();
+                            let slug = entry.slug.clone();
+                            div()
+                                .id(SharedString::from(format!("mem-slug-{slug}")))
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(theme::color(palette.bg_surface))
+                                .hover(|s| s.bg(theme::color(palette.bg_surface_hover)))
+                                .text_xs()
+                                .text_color(theme::color(palette.text_primary))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.load_agent_memory_body(pk.clone(), slug.clone(), cx);
+                                    }),
+                                )
+                                .child(entry.slug)
+                        }))
+                        .when_some(mem_body, |el, (slug, body)| {
+                            el.child(
+                                div()
+                                    .pt_2()
+                                    .border_t_1()
+                                    .border_color(theme::color(palette.border))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(theme::color(palette.info))
+                                            .child(slug),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme::color(palette.text_secondary))
+                                            .child(body),
+                                    ),
+                            )
+                        }),
+                )
+            })
+    }
+
+    fn render_canvas_panel_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = theme::current(cx);
+        let content = self
+            .active_canvas
+            .as_ref()
+            .and_then(|c| c.content.clone())
+            .unwrap_or_default();
+
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .p_3()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::color(palette.text_muted))
+                            .child("Shared markdown document for this channel"),
+                    )
+                    .child(
+                        div()
+                            .id("canvas-edit-toggle")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(theme::color(palette.bg_surface))
+                            .text_xs()
+                            .text_color(theme::color(palette.accent))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.canvas_editing = !this.canvas_editing;
+                                    if this.canvas_editing {
+                                        let current = this
+                                            .active_canvas
+                                            .as_ref()
+                                            .and_then(|c| c.content.clone())
+                                            .unwrap_or_default();
+                                        this.canvas_editor
+                                            .update(cx, |i, cx| i.set_text(current, cx));
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child(if self.canvas_editing {
+                                "Preview"
+                            } else {
+                                "Edit"
+                            }),
+                    ),
+            )
+            .child(if self.canvas_editing {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.canvas_editor.clone())
+                    .child(
+                        div()
+                            .id("save-canvas-btn")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(theme::color(palette.accent))
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::color(palette.accent_text))
+                            .text_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.save_canvas(cx);
+                                }),
+                            )
+                            .child("Save Canvas"),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .id("canvas-preview-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(theme::color(palette.bg_main))
+                    .border_1()
+                    .border_color(theme::color(palette.border))
+                    .text_sm()
+                    .text_color(if content.is_empty() {
+                        theme::color(palette.text_muted)
+                    } else {
+                        theme::color(palette.text_primary)
+                    })
+                    .child(if self.canvas_loading {
+                        "Loading canvas…".to_string()
+                    } else if content.is_empty() {
+                        "This channel has no canvas yet. Click Edit to write one.".to_string()
+                    } else {
+                        content
+                    })
+                    .into_any_element()
+            })
     }
 
     fn render_search_panel_body(&self, cx: &mut Context<Self>) -> impl IntoElement {

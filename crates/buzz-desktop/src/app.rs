@@ -4,9 +4,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use buzz_app_core::cli::BuzzCli;
 use buzz_app_core::client::{
-    timeline_profile_pubkeys, Channel, ChannelMember, ChannelPreferenceKind, ChannelSections,
-    ConversationKind, CreateChannelOptions, Message, PresenceStatus, Reaction, RelayAgentInfo,
-    ThreadSummary, UserProfile, WindowCursor,
+    timeline_profile_pubkeys, AgentTurnMetric, CanvasDocument, Channel, ChannelMember,
+    ChannelPreferenceKind, ChannelSections, Contact, ConversationKind, CreateChannelOptions,
+    GitIssue, GitPatch, GitPullRequest, LongFormNoteOptions, MemoryEntry, Message,
+    ModerationReport, Note, PresenceStatus, ProfileField, Reaction, RelayAgentInfo, Reminder,
+    RepoProject, ThreadSummary, UserProfile, WindowCursor, Workflow, WorkflowRun,
 };
 use buzz_app_core::identity::IdentityStore;
 use buzz_app_core::live::{LiveChannelTarget, LiveEvent, LiveWorkspaceTarget};
@@ -56,11 +58,96 @@ pub fn bind_desktop_keys(cx: &mut App) {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ActiveScreen {
+    Channels,
+    Feed,
+    Pulse,
+    Workflows,
+    Projects,
+    Notes,
+    Reminders,
+    Profile,
+}
+
+impl ActiveScreen {
+    pub const ALL: [Self; 8] = [
+        Self::Channels,
+        Self::Feed,
+        Self::Pulse,
+        Self::Workflows,
+        Self::Projects,
+        Self::Notes,
+        Self::Reminders,
+        Self::Profile,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Channels => "Chat",
+            Self::Feed => "Feed",
+            Self::Pulse => "Pulse",
+            Self::Workflows => "Workflows",
+            Self::Projects => "Projects",
+            Self::Notes => "Notes",
+            Self::Reminders => "Reminders",
+            Self::Profile => "Profile",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DesktopFeedFilter {
+    All,
+    Mentions,
+    NeedsAction,
+    Activity,
+    AgentActivity,
+}
+
+impl DesktopFeedFilter {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Mentions,
+        Self::NeedsAction,
+        Self::Activity,
+        Self::AgentActivity,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Mentions => "Mentions",
+            Self::NeedsAction => "Needs Action",
+            Self::Activity => "Activity",
+            Self::AgentActivity => "Agents",
+        }
+    }
+
+    pub fn as_api_type(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Mentions => Some("mentions"),
+            Self::NeedsAction => Some("needs_action"),
+            Self::Activity => Some("activity"),
+            Self::AgentActivity => Some("agent_activity"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RepoTab {
+    PullRequests,
+    Issues,
+    Patches,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RightPanel {
     None,
     Thread,
     Agents,
     Search,
+    Canvas,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -91,6 +178,7 @@ pub struct BuzzDesktop {
     pub workspace_store_path: PathBuf,
     pub workspace_config: WorkspaceConfig,
     pub onboarding: Option<Entity<OnboardingView>>,
+    pub active_screen: ActiveScreen,
 
     // Sidebar & channel state
     pub channel_scope: ChannelScope,
@@ -125,9 +213,54 @@ pub struct BuzzDesktop {
     pub thread_composer: Entity<TextInput>,
     pub agents: Vec<RelayAgentInfo>,
     pub agents_loading: bool,
+    pub agent_turn_metrics: Vec<AgentTurnMetric>,
+    pub selected_memory_agent: Option<String>,
+    pub agent_memory_entries: Vec<MemoryEntry>,
+    pub selected_memory_body: Option<(String, String)>,
     pub search_input: Entity<TextInput>,
     pub search_results: Vec<Message>,
     pub search_loading: bool,
+    pub active_canvas: Option<CanvasDocument>,
+    pub canvas_loading: bool,
+    pub canvas_editing: bool,
+    pub canvas_editor: Entity<TextInput>,
+
+    // Feed, Pulse, Workflows, Projects, Notes, Reminders, Profile screens
+    pub feed_filter: DesktopFeedFilter,
+    pub feed_messages: Vec<Message>,
+    pub feed_loading: bool,
+    pub pulse_mine_only: bool,
+    pub pulse_messages: Vec<Message>,
+    pub pulse_loading: bool,
+    pub pulse_composer: Entity<TextInput>,
+    pub workflows: Vec<Workflow>,
+    pub workflows_loading: bool,
+    pub selected_workflow_id: Option<String>,
+    pub workflow_runs: Vec<WorkflowRun>,
+    pub repos: Vec<RepoProject>,
+    pub repos_loading: bool,
+    pub selected_repo_id: Option<String>,
+    pub repo_tab: RepoTab,
+    pub repo_issues: Vec<GitIssue>,
+    pub repo_prs: Vec<GitPullRequest>,
+    pub repo_patches: Vec<GitPatch>,
+    pub notes_mine_only: bool,
+    pub notes: Vec<Note>,
+    pub notes_loading: bool,
+    pub selected_note_slug: Option<String>,
+    pub note_slug_input: Entity<TextInput>,
+    pub note_title_input: Entity<TextInput>,
+    pub note_body_input: Entity<TextInput>,
+    pub reminders: Vec<Reminder>,
+    pub reminders_loading: bool,
+    pub reminder_note_input: Entity<TextInput>,
+    pub reminder_delay_input: Entity<TextInput>,
+    pub profile_name_input: Entity<TextInput>,
+    pub profile_about_input: Entity<TextInput>,
+    pub status_emoji_input: Entity<TextInput>,
+    pub status_text_input: Entity<TextInput>,
+    pub contacts: Vec<Contact>,
+    pub moderation_reports: Vec<ModerationReport>,
 
     // Modals & form inputs
     pub modal: ActiveModal,
@@ -194,6 +327,22 @@ impl BuzzDesktop {
         let new_workspace_relay = cx.new(|cx| TextInput::new("https://buzz.example.com", cx));
         let attach_file_input =
             cx.new(|cx| TextInput::new("/path/to/file.png (uploaded via Blossom)", cx));
+        let canvas_editor =
+            cx.new(|cx| TextInput::new("Write channel canvas markdown…", cx).multiline(true));
+        let pulse_composer =
+            cx.new(|cx| TextInput::new("Share an update to Pulse…", cx).multiline(true));
+        let note_slug_input = cx.new(|cx| TextInput::new("e.g. architecture-notes", cx));
+        let note_title_input = cx.new(|cx| TextInput::new("Document title", cx));
+        let note_body_input =
+            cx.new(|cx| TextInput::new("Write note content…", cx).multiline(true));
+        let reminder_note_input =
+            cx.new(|cx| TextInput::new("What should we remind you about?", cx));
+        let reminder_delay_input =
+            cx.new(|cx| TextInput::new("+1h / +30m / +1d", cx).with_value("+1h"));
+        let profile_name_input = cx.new(|cx| TextInput::new("Display name", cx));
+        let profile_about_input = cx.new(|cx| TextInput::new("Short bio / about", cx));
+        let status_emoji_input = cx.new(|cx| TextInput::new("🐝", cx));
+        let status_text_input = cx.new(|cx| TextInput::new("Custom status message", cx));
 
         let mut subscriptions = Vec::new();
 
@@ -311,6 +460,18 @@ impl BuzzDesktop {
             }),
         );
 
+        subscriptions.push(cx.subscribe(&pulse_composer, |this, _, event, cx| {
+            if matches!(event, TextInputEvent::Submit(_)) {
+                this.publish_pulse_note(cx);
+            }
+        }));
+
+        subscriptions.push(cx.subscribe(&reminder_note_input, |this, _, event, cx| {
+            if matches!(event, TextInputEvent::Submit(_)) {
+                this.submit_create_reminder(cx);
+            }
+        }));
+
         let onboarding = if bootstrap.private_key.is_none() {
             let view = cx.new(|cx| {
                 OnboardingView::new(
@@ -354,6 +515,7 @@ impl BuzzDesktop {
             workspace_store_path: bootstrap.workspace_store_path,
             workspace_config: bootstrap.workspace_config,
             onboarding,
+            active_screen: ActiveScreen::Channels,
             channel_scope: ChannelScope::Conversations,
             channels: Vec::new(),
             active_channel_id: None,
@@ -382,9 +544,52 @@ impl BuzzDesktop {
             thread_composer,
             agents: Vec::new(),
             agents_loading: false,
+            agent_turn_metrics: Vec::new(),
+            selected_memory_agent: None,
+            agent_memory_entries: Vec::new(),
+            selected_memory_body: None,
             search_input,
             search_results: Vec::new(),
             search_loading: false,
+            active_canvas: None,
+            canvas_loading: false,
+            canvas_editing: false,
+            canvas_editor,
+            feed_filter: DesktopFeedFilter::All,
+            feed_messages: Vec::new(),
+            feed_loading: false,
+            pulse_mine_only: false,
+            pulse_messages: Vec::new(),
+            pulse_loading: false,
+            pulse_composer,
+            workflows: Vec::new(),
+            workflows_loading: false,
+            selected_workflow_id: None,
+            workflow_runs: Vec::new(),
+            repos: Vec::new(),
+            repos_loading: false,
+            selected_repo_id: None,
+            repo_tab: RepoTab::PullRequests,
+            repo_issues: Vec::new(),
+            repo_prs: Vec::new(),
+            repo_patches: Vec::new(),
+            notes_mine_only: true,
+            notes: Vec::new(),
+            notes_loading: false,
+            selected_note_slug: None,
+            note_slug_input,
+            note_title_input,
+            note_body_input,
+            reminders: Vec::new(),
+            reminders_loading: false,
+            reminder_note_input,
+            reminder_delay_input,
+            profile_name_input,
+            profile_about_input,
+            status_emoji_input,
+            status_text_input,
+            contacts: Vec::new(),
+            moderation_reports: Vec::new(),
             modal: ActiveModal::None,
             quick_switcher_input,
             create_channel_name,
@@ -1462,12 +1667,17 @@ impl BuzzDesktop {
             RuntimeEvent::Agents(AgentRefreshEvent { result, .. }) => {
                 self.agents_loading = false;
                 match result {
-                    Ok(data) => match data.agents {
-                        Ok(agents) => self.agents = agents,
-                        Err(error) => {
-                            self.banner_error = Some(format!("Agent refresh failed: {error}"));
+                    Ok(data) => {
+                        match data.agents {
+                            Ok(agents) => self.agents = agents,
+                            Err(error) => {
+                                self.banner_error = Some(format!("Agent refresh failed: {error}"));
+                            }
                         }
-                    },
+                        if let Ok(metrics) = data.metrics {
+                            self.agent_turn_metrics = metrics;
+                        }
+                    }
                     Err(error) => {
                         self.banner_error = Some(format!("Agent refresh failed: {error}"));
                     }
@@ -1647,6 +1857,166 @@ impl BuzzDesktop {
                     }
                 }
             }
+            RuntimeEvent::FeedLoaded { messages, profiles } => {
+                self.feed_loading = false;
+                for profile in profiles {
+                    self.profiles.insert(profile.pubkey.clone(), profile);
+                }
+                match messages {
+                    Ok(items) => self.feed_messages = items,
+                    Err(error) => self.banner_error = Some(format!("Feed load failed: {error}")),
+                }
+            }
+            RuntimeEvent::PulseLoaded { messages, profiles } => {
+                self.pulse_loading = false;
+                for profile in profiles {
+                    self.profiles.insert(profile.pubkey.clone(), profile);
+                }
+                match messages {
+                    Ok(items) => self.pulse_messages = items,
+                    Err(error) => self.banner_error = Some(format!("Pulse load failed: {error}")),
+                }
+            }
+            RuntimeEvent::CanvasLoaded { channel_id, canvas } => {
+                if self.active_channel_id.as_deref() == Some(channel_id.as_str()) {
+                    self.canvas_loading = false;
+                    match canvas {
+                        Ok(doc) => self.active_canvas = Some(doc),
+                        Err(error) => {
+                            self.banner_error = Some(format!("Canvas load failed: {error}"));
+                        }
+                    }
+                }
+            }
+            RuntimeEvent::WorkflowsLoaded {
+                channel_id,
+                workflows,
+            } => {
+                if self.active_channel_id.as_deref() == Some(channel_id.as_str()) {
+                    self.workflows_loading = false;
+                    match workflows {
+                        Ok(list) => {
+                            self.workflows = list;
+                            if self.selected_workflow_id.is_none() {
+                                if let Some(first) = self.workflows.first() {
+                                    let id = first.workflow_id.clone();
+                                    self.select_workflow(id, cx);
+                                    return;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            self.banner_error = Some(format!("Workflows load failed: {error}"));
+                        }
+                    }
+                }
+            }
+            RuntimeEvent::WorkflowRunsLoaded { workflow_id, runs } => {
+                if self.selected_workflow_id.as_deref() == Some(workflow_id.as_str()) {
+                    match runs {
+                        Ok(list) => self.workflow_runs = list,
+                        Err(error) => {
+                            self.banner_error = Some(format!("Workflow runs failed: {error}"));
+                        }
+                    }
+                }
+            }
+            RuntimeEvent::ReposLoaded { repos } => {
+                self.repos_loading = false;
+                match repos {
+                    Ok(list) => {
+                        self.repos = list;
+                        if self.selected_repo_id.is_none() {
+                            if let Some(first) = self.repos.first() {
+                                let owner = first.owner.clone();
+                                let dtag = first.dtag.clone();
+                                self.select_repo(owner, dtag, cx);
+                                return;
+                            }
+                        }
+                    }
+                    Err(error) => self.banner_error = Some(format!("Repos load failed: {error}")),
+                }
+            }
+            RuntimeEvent::RepoDetailsLoaded {
+                repo_id,
+                issues,
+                prs,
+                patches,
+            } => {
+                if self.selected_repo_id.as_deref() == Some(repo_id.as_str()) {
+                    self.repo_issues = issues.unwrap_or_default();
+                    self.repo_prs = prs.unwrap_or_default();
+                    self.repo_patches = patches.unwrap_or_default();
+                }
+            }
+            RuntimeEvent::NotesLoaded { notes } => {
+                self.notes_loading = false;
+                match notes {
+                    Ok(list) => self.notes = list,
+                    Err(error) => self.banner_error = Some(format!("Notes load failed: {error}")),
+                }
+            }
+            RuntimeEvent::RemindersLoaded { reminders } => {
+                self.reminders_loading = false;
+                match reminders {
+                    Ok(list) => self.reminders = list,
+                    Err(error) => {
+                        self.banner_error = Some(format!("Reminders load failed: {error}"));
+                    }
+                }
+            }
+            RuntimeEvent::ProfileViewLoaded {
+                profile,
+                status,
+                contacts,
+                reports,
+                metrics,
+            } => {
+                if let Some(profile) = profile {
+                    self.profile_name_input
+                        .update(cx, |i, cx| i.set_text(profile.display_name.clone(), cx));
+                    self.profile_about_input
+                        .update(cx, |i, cx| i.set_text(profile.about.clone(), cx));
+                    self.profiles.insert(profile.pubkey.clone(), profile);
+                }
+                if let Some(status) = status {
+                    self.status_emoji_input
+                        .update(cx, |i, cx| i.set_text(status.emoji, cx));
+                    self.status_text_input
+                        .update(cx, |i, cx| i.set_text(status.text, cx));
+                }
+                self.contacts = contacts;
+                self.moderation_reports = reports;
+                self.agent_turn_metrics = metrics;
+            }
+            RuntimeEvent::AgentMemoryLoaded {
+                agent_pubkey,
+                entries,
+            } => {
+                if self.selected_memory_agent.as_deref() == Some(agent_pubkey.as_str()) {
+                    match entries {
+                        Ok(list) => self.agent_memory_entries = list,
+                        Err(error) => {
+                            self.banner_error = Some(format!("Agent memory failed: {error}"));
+                        }
+                    }
+                }
+            }
+            RuntimeEvent::AgentMemoryBodyLoaded {
+                agent_pubkey,
+                slug,
+                body,
+            } => {
+                if self.selected_memory_agent.as_deref() == Some(agent_pubkey.as_str()) {
+                    match body {
+                        Ok(text) => self.selected_memory_body = Some((slug, text)),
+                        Err(error) => {
+                            self.banner_error = Some(format!("Memory read failed: {error}"));
+                        }
+                    }
+                }
+            }
             RuntimeEvent::Notice(notice) => {
                 self.banner_notice = Some(notice);
             }
@@ -1658,6 +2028,303 @@ impl BuzzDesktop {
                     self.request_refresh(RefreshKind::Active);
                 }
             }
+        }
+        cx.notify();
+    }
+
+    pub fn open_screen(&mut self, screen: ActiveScreen, cx: &mut Context<Self>) {
+        self.active_screen = screen;
+        match screen {
+            ActiveScreen::Channels => {}
+            ActiveScreen::Feed => self.load_feed(cx),
+            ActiveScreen::Pulse => self.load_pulse(cx),
+            ActiveScreen::Workflows => self.load_workflows(cx),
+            ActiveScreen::Projects => self.load_repos(cx),
+            ActiveScreen::Notes => self.load_notes(cx),
+            ActiveScreen::Reminders => self.load_reminders(cx),
+            ActiveScreen::Profile => self.load_profile_view(cx),
+        }
+        cx.notify();
+    }
+
+    pub fn open_canvas_panel(&mut self, cx: &mut Context<Self>) {
+        if self.right_panel == RightPanel::Canvas {
+            self.right_panel = RightPanel::None;
+            cx.notify();
+            return;
+        }
+        self.right_panel = RightPanel::Canvas;
+        self.canvas_editing = false;
+        self.canvas_loading = true;
+        if let (Some(creds), Some(channel_id)) =
+            (self.credentials(), self.active_channel_id.clone())
+        {
+            self.runtime
+                .send(RuntimeCommand::LoadCanvas { creds, channel_id });
+        }
+        cx.notify();
+    }
+
+    pub fn save_canvas(&mut self, cx: &mut Context<Self>) {
+        let (Some(creds), Some(channel_id)) = (self.credentials(), self.active_channel_id.clone())
+        else {
+            return;
+        };
+        let content = self.canvas_editor.read(cx).text().to_string();
+        self.canvas_editing = false;
+        self.runtime.send(RuntimeCommand::SaveCanvas {
+            creds,
+            channel_id,
+            content,
+        });
+        cx.notify();
+    }
+
+    pub fn load_feed(&mut self, cx: &mut Context<Self>) {
+        let Some(creds) = self.credentials() else {
+            return;
+        };
+        self.feed_loading = true;
+        self.runtime.send(RuntimeCommand::LoadFeed {
+            creds,
+            feed_type: self.feed_filter.as_api_type(),
+        });
+        cx.notify();
+    }
+
+    pub fn load_pulse(&mut self, cx: &mut Context<Self>) {
+        let Some(creds) = self.credentials() else {
+            return;
+        };
+        self.pulse_loading = true;
+        self.runtime.send(RuntimeCommand::LoadPulse {
+            creds,
+            mine_only: self.pulse_mine_only,
+        });
+        cx.notify();
+    }
+
+    pub fn publish_pulse_note(&mut self, cx: &mut Context<Self>) {
+        let content = self.pulse_composer.read(cx).text().trim().to_string();
+        if content.is_empty() {
+            return;
+        }
+        let Some(creds) = self.credentials() else {
+            return;
+        };
+        self.pulse_composer.update(cx, |i, cx| i.clear(cx));
+        self.runtime
+            .send(RuntimeCommand::PublishPulseNote { creds, content });
+        self.load_pulse(cx);
+    }
+
+    pub fn load_workflows(&mut self, cx: &mut Context<Self>) {
+        let (Some(creds), Some(channel_id)) = (self.credentials(), self.active_channel_id.clone())
+        else {
+            self.workflows.clear();
+            return;
+        };
+        self.workflows_loading = true;
+        self.runtime
+            .send(RuntimeCommand::LoadWorkflows { creds, channel_id });
+        cx.notify();
+    }
+
+    pub fn select_workflow(&mut self, workflow_id: String, cx: &mut Context<Self>) {
+        self.selected_workflow_id = Some(workflow_id.clone());
+        self.workflow_runs.clear();
+        if let Some(creds) = self.credentials() {
+            self.runtime
+                .send(RuntimeCommand::LoadWorkflowRuns { creds, workflow_id });
+        }
+        cx.notify();
+    }
+
+    pub fn trigger_workflow(&mut self, workflow_id: String, cx: &mut Context<Self>) {
+        if let Some(creds) = self.credentials() {
+            self.runtime
+                .send(RuntimeCommand::TriggerWorkflow { creds, workflow_id });
+        }
+        cx.notify();
+    }
+
+    pub fn load_repos(&mut self, cx: &mut Context<Self>) {
+        let Some(creds) = self.credentials() else {
+            return;
+        };
+        self.repos_loading = true;
+        self.runtime.send(RuntimeCommand::LoadRepos { creds });
+        cx.notify();
+    }
+
+    pub fn select_repo(&mut self, repo_owner: String, repo_id: String, cx: &mut Context<Self>) {
+        self.selected_repo_id = Some(repo_id.clone());
+        self.repo_issues.clear();
+        self.repo_prs.clear();
+        self.repo_patches.clear();
+        if let Some(creds) = self.credentials() {
+            self.runtime.send(RuntimeCommand::LoadRepoDetails {
+                creds,
+                repo_owner,
+                repo_id,
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn load_notes(&mut self, cx: &mut Context<Self>) {
+        let Some(creds) = self.credentials() else {
+            return;
+        };
+        self.notes_loading = true;
+        self.runtime.send(RuntimeCommand::LoadNotes {
+            creds,
+            mine_only: self.notes_mine_only,
+        });
+        cx.notify();
+    }
+
+    pub fn save_note(&mut self, options: LongFormNoteOptions, cx: &mut Context<Self>) {
+        if let Some(creds) = self.credentials() {
+            self.selected_note_slug = Some(options.name.clone());
+            self.runtime
+                .send(RuntimeCommand::SaveNote { creds, options });
+        }
+        cx.notify();
+    }
+
+    pub fn delete_note(&mut self, slug: String, cx: &mut Context<Self>) {
+        if let Some(creds) = self.credentials() {
+            self.selected_note_slug = None;
+            self.runtime
+                .send(RuntimeCommand::DeleteNote { creds, slug });
+        }
+        cx.notify();
+    }
+
+    pub fn load_reminders(&mut self, cx: &mut Context<Self>) {
+        let Some(creds) = self.credentials() else {
+            return;
+        };
+        self.reminders_loading = true;
+        self.runtime.send(RuntimeCommand::LoadReminders { creds });
+        cx.notify();
+    }
+
+    pub fn submit_create_reminder(&mut self, cx: &mut Context<Self>) {
+        let note = self.reminder_note_input.read(cx).text().trim().to_string();
+        if note.is_empty() {
+            return;
+        }
+        let delay_raw = self.reminder_delay_input.read(cx).text().to_string();
+        let Some(delay_secs) = Self::parse_reminder_delay_secs(&delay_raw) else {
+            self.banner_error =
+                Some("Invalid delay; use e.g. +15m, +1h, +1d, or seconds.".to_string());
+            cx.notify();
+            return;
+        };
+        let Some(creds) = self.credentials() else {
+            return;
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or_default();
+        let target = self.build_default_reminder_target();
+        self.reminder_note_input.update(cx, |i, cx| i.clear(cx));
+        self.runtime.send(RuntimeCommand::CreateReminder {
+            creds,
+            note,
+            not_before: now + delay_secs,
+            target,
+        });
+        cx.notify();
+    }
+
+    pub fn complete_reminder(&mut self, reminder: Reminder, cx: &mut Context<Self>) {
+        if let Some(creds) = self.credentials() {
+            self.runtime
+                .send(RuntimeCommand::CompleteReminder { creds, reminder });
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_reminder(&mut self, reminder: Reminder, cx: &mut Context<Self>) {
+        if let Some(creds) = self.credentials() {
+            self.runtime
+                .send(RuntimeCommand::CancelReminder { creds, reminder });
+        }
+        cx.notify();
+    }
+
+    pub fn load_profile_view(&mut self, cx: &mut Context<Self>) {
+        if let Some(creds) = self.credentials() {
+            self.runtime.send(RuntimeCommand::LoadProfileView { creds });
+        }
+        cx.notify();
+    }
+
+    pub fn update_profile_field(
+        &mut self,
+        field: ProfileField,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(creds) = self.credentials() {
+            self.runtime.send(RuntimeCommand::UpdateProfileField {
+                creds,
+                field,
+                value,
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn save_user_status(&mut self, cx: &mut Context<Self>) {
+        let Some(creds) = self.credentials() else {
+            return;
+        };
+        let emoji = self.status_emoji_input.read(cx).text().trim().to_string();
+        let text = self.status_text_input.read(cx).text().trim().to_string();
+        self.runtime
+            .send(RuntimeCommand::UpdateUserStatus { creds, emoji, text });
+        cx.notify();
+    }
+
+    pub fn dismiss_moderation_report(&mut self, report_id: String, cx: &mut Context<Self>) {
+        if let Some(creds) = self.credentials() {
+            self.moderation_reports.retain(|r| r.id != report_id);
+            self.runtime
+                .send(RuntimeCommand::DismissModerationReport { creds, report_id });
+        }
+        cx.notify();
+    }
+
+    pub fn load_agent_memory(&mut self, agent_pubkey: String, cx: &mut Context<Self>) {
+        self.selected_memory_agent = Some(agent_pubkey.clone());
+        self.agent_memory_entries.clear();
+        self.selected_memory_body = None;
+        if let Some(creds) = self.credentials() {
+            self.runtime.send(RuntimeCommand::LoadAgentMemory {
+                creds,
+                agent_pubkey,
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn load_agent_memory_body(
+        &mut self,
+        agent_pubkey: String,
+        slug: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(creds) = self.credentials() {
+            self.runtime.send(RuntimeCommand::LoadAgentMemoryBody {
+                creds,
+                agent_pubkey,
+                slug,
+            });
         }
         cx.notify();
     }
@@ -1720,7 +2387,11 @@ impl Render for BuzzDesktop {
             .overflow_hidden()
             .child(self.render_workspace_rail(cx))
             .child(self.render_sidebar(cx))
-            .child(self.render_timeline(window, cx))
+            .child(if self.active_screen == ActiveScreen::Channels {
+                self.render_timeline(window, cx).into_any_element()
+            } else {
+                self.render_screen_body(cx).into_any_element()
+            })
             .when(self.right_panel != RightPanel::None, |el| {
                 el.child(self.render_right_panel(cx))
             })

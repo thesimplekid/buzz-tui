@@ -160,6 +160,35 @@ impl BuzzDesktop {
                                         .child(if is_muted { "Muted" } else { "Mute" }),
                                 )
                             })
+                            .when_some(active_id.clone(), |el, _| {
+                                el.child(
+                                    div()
+                                        .id("hdr-canvas")
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .cursor_pointer()
+                                        .bg(if self.right_panel == RightPanel::Canvas {
+                                            theme::color(palette.accent_soft)
+                                        } else {
+                                            theme::color(palette.bg_surface)
+                                        })
+                                        .hover(|s| s.bg(theme::color(palette.bg_surface_hover)))
+                                        .text_xs()
+                                        .text_color(if self.right_panel == RightPanel::Canvas {
+                                            theme::color(palette.accent)
+                                        } else {
+                                            theme::color(palette.text_secondary)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.open_canvas_panel(cx);
+                                            }),
+                                        )
+                                        .child("Canvas"),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("hdr-search")

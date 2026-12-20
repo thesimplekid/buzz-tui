@@ -3,7 +3,7 @@ use buzz_app_core::local_relay::SyncStatus;
 use buzz_app_core::refresh::{ChannelScope, RefreshKind};
 use gpui::{div, prelude::*, px, Context, FontWeight, MouseButton, SharedString};
 
-use crate::app::{ActiveModal, BuzzDesktop};
+use crate::app::{ActiveModal, ActiveScreen, BuzzDesktop};
 use crate::state::{channel_display_name, group_channels, relay_host_label};
 use crate::theme;
 
@@ -259,6 +259,41 @@ impl BuzzDesktop {
                             ),
                     )
                     .child(self.sidebar_filter.clone())
+                    .child(div().flex().flex_wrap().gap_1().children(
+                        ActiveScreen::ALL.iter().copied().map(|screen| {
+                            let is_active = self.active_screen == screen;
+                            div()
+                                .id(SharedString::from(format!("nav-{}", screen.label())))
+                                .px_2()
+                                .py(px(3.0))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .text_xs()
+                                .font_weight(if is_active {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .bg(if is_active {
+                                    theme::color(palette.accent_soft)
+                                } else {
+                                    theme::color(palette.bg_input)
+                                })
+                                .text_color(if is_active {
+                                    theme::color(palette.accent)
+                                } else {
+                                    theme::color(palette.text_secondary)
+                                })
+                                .hover(|s| s.bg(theme::color(palette.bg_surface)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.open_screen(screen, cx);
+                                    }),
+                                )
+                                .child(screen.label())
+                        }),
+                    ))
                     .child(
                         div()
                             .flex()
@@ -502,6 +537,7 @@ impl BuzzDesktop {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
+                            this.active_screen = ActiveScreen::Channels;
                             this.select_channel(select_id.clone(), cx);
                         }),
                     )
